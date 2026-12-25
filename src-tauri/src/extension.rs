@@ -9,6 +9,7 @@ use std::{
 };
 
 pub const ID: &str = env!("FH_EXTENSION_ID");
+pub const VERSION: &str = env!("FH_EXTENSION_VERSION");
 const HOST: &str = "io.github.flclash_helper";
 const RECEIPT: &str = ".flclash-helper.json";
 const IO_ERROR: &str = "无法准备扩展文件，请检查目录权限和磁盘空间后重试";
@@ -118,6 +119,17 @@ pub fn check(root: &Path) -> Result<(), String> {
     check_for(root, ID)
 }
 
+fn valid_bundle(dir: &Path, manifest: &Value, id: &str) -> bool {
+    manifest["manifest_version"] == 3
+        && manifest["version"] == VERSION
+        && manifest["key"].as_str().and_then(extension_id).as_deref() == Some(id)
+        && manifest["background"]["service_worker"] == "reload.js"
+        && manifest["action"]["default_popup"] == "index.html"
+        && ["reload.js", "index.html"].iter().all(|name| {
+            matches!(inspect(&dir.join(name)), Ok(Some(file)) if file.is_file() && file.len() > 0)
+        })
+}
+
 fn check_for(root: &Path, id: &str) -> Result<(), String> {
     let path = root.join("extension");
     let missing = "扩展目录或文件缺失，请重新准备扩展";
@@ -128,11 +140,8 @@ fn check_for(root: &Path, id: &str) -> Result<(), String> {
         return Err(missing.into());
     }
     let manifest = read_json(&path.join("manifest.json")).ok_or(missing)?;
-    if manifest["manifest_version"] != 3
-        || manifest["version"] != env!("CARGO_PKG_VERSION")
-        || manifest["key"].as_str().and_then(extension_id).as_deref() != Some(id)
-    {
-        return Err("扩展版本或标识不匹配，请重新准备扩展并在浏览器中重新加载".into());
+    if !valid_bundle(&path, &manifest, id) {
+        return Err("本地扩展文件不匹配，请重新准备扩展".into());
     }
     Ok(())
 }
@@ -165,10 +174,7 @@ fn prepare_for(root: &Path, bundled: &Path, id: &str) -> Result<(), String> {
     let source = contents(bundled).map_err(|_| "无法读取随包扩展，请重新安装助手")?;
     let manifest =
         read_json(&bundled.join("manifest.json")).ok_or("缺少有效的扩展清单，请重新安装助手")?;
-    if manifest["manifest_version"] != 3
-        || manifest["version"] != env!("CARGO_PKG_VERSION")
-        || manifest["key"].as_str().and_then(extension_id).as_deref() != Some(id)
-    {
+    if !valid_bundle(bundled, &manifest, id) {
         return Err("扩展标识或版本与助手不符，请重新安装助手".into());
     }
     if current.as_ref() == Some(&source) {
@@ -334,9 +340,11 @@ mod tests {
         let dest = root.join("extension");
         let id = "lkhibglpipabmpokebebeanofnkocccd";
         fs::create_dir_all(source.join("assets")).unwrap();
-        let manifest =
-            json!({"manifest_version":3,"version":env!("CARGO_PKG_VERSION"),"key":"YWJj"});
+        let manifest = json!({"manifest_version":3,"version":VERSION,"key":"YWJj",
+            "background":{"service_worker":"reload.js"},"action":{"default_popup":"index.html"}});
         fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+        fs::write(source.join("index.html"), b"popup").unwrap();
+        fs::write(source.join("reload.js"), b"worker").unwrap();
         fs::write(source.join("assets/page.js"), b"first").unwrap();
         assert!(prepare_for(root, &source, "wrong").is_err());
         prepare_for(root, &source, id).unwrap();
@@ -346,6 +354,11 @@ mod tests {
         prepare_for(root, &source, id).unwrap();
         assert_eq!(fs::read(dest.join("assets/page.js")).unwrap(), b"first");
         fs::write(source.join("assets/page.js"), b"second").unwrap();
+        fs::remove_file(source.join("reload.js")).unwrap();
+        assert!(prepare_for(root, &source, id).is_err());
+        assert_eq!(fs::read(dest.join("assets/page.js")).unwrap(), b"first");
+        check_for(root, id).unwrap();
+        fs::write(source.join("reload.js"), b"worker").unwrap();
         fs::write(dest.join(".DS_Store"), b"preferences").unwrap();
         prepare_for(root, &source, id).unwrap();
         assert_eq!(fs::read(dest.join("assets/page.js")).unwrap(), b"second");

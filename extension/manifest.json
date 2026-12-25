@@ -2,12 +2,15 @@
   "manifest_version": 3,
   "name": "FlClash Helper",
   "description": "为当前网页、域名或 IP 添加本机 FlClash 分流规则。",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyoINnaUWPdMY8gvUesTX/9b/NYDIP4oXjzn/gWfcVkNF3OIHuHbxCWnGFYE6os3s7LL97PlPyjN09atR+vngm5/tXysnitUD649mB6f6GPMz2qXbe6wWiplWn+gV8xT872XQwrYMXxDJ61WfuHJoiHG1Qs8bkoqBc/AtU+pFcAAaSzdbFSVqeeqtcOqFcsDLYdAr/TlzWCUdc5nsGsL1e/tkam5NA5zYAPrKRg5sulnWJzD1AUg8gfM2M2iKaQtARtdId5Kj28MQYkpiHk6ocHLLGJgSaZFLU8wEblDtjdFWEb+DzmpqeT3e8S3nzxWMbPADzzfbayzi1OS0nTuCXQIDAQAB",
   "permissions": [
     "activeTab",
     "nativeMessaging"
   ],
+  "background": {
+    "service_worker": "reload.js"
+  },
   "action": {
     "default_popup": "index.html",
     "default_icon": {

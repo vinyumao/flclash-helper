@@ -301,7 +301,7 @@ async function install() {
         <div class="row connection">
           <div>
             <strong>点击 {{ browserName }} 工具栏里的 FlClash Helper</strong>
-            <p>请确认扩展已启用。升级后在扩展页点「重新加载」。</p>
+            <p>请保持开发者模式开启。扩展随助手更新，下次使用时自动加载。</p>
             <p class="result" role="status" aria-live="polite" aria-atomic="true"
               :class="checkingConnection ? 'progress' : problem ? 'error' : connected ? 'success' : checkedAt ? 'caution' : ''">
               <template v-if="checkingConnection">正在检查 {{ browserName }} 扩展的通信记录…</template>
@@ -368,7 +368,7 @@ async function install() {
       <dialog ref="dialog" @cancel="installing && $event.preventDefault()">
         <h2>更新到 {{ update?.version }}</h2>
         <p>{{ update?.body || '此版本未提供变更说明。' }}</p>
-        <p>安装期间助手可能重启。完成后请到浏览器扩展页重新加载扩展。</p>
+        <p>安装期间助手可能重启。扩展会随助手更新，通常无需手动重新加载。</p>
         <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
         <div class="line">
           <button class="plain" :disabled="installing" @click="dialog?.close()">稍后</button>

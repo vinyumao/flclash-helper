@@ -5,6 +5,7 @@ import logo from '../artwork/icon.svg'
 import { extractHost } from './address'
 import { errorText, extension, request, windows, type Policy, type Preview, type Result, type Status, type View } from './api'
 import { policyNames, resultText } from './labels'
+import { needsMigration, prepareReload } from './extensionUpdate'
 
 const actions = [
   { policy: 'direct', icon: 'arrow-up-right' },
@@ -23,6 +24,8 @@ const checking = ref(false)
 const saving = ref(false)
 const status = ref<Status>()
 const statusError = ref('')
+const migrating = ref(extension && needsMigration())
+const updateHint = ref('')
 const invalid = ref('')
 const actionError = ref('')
 const result = ref<Result>()
@@ -39,13 +42,18 @@ const coverage = computed(() => {
 })
 
 let statusId = 0
-async function loadStatus() {
+async function loadStatus(initial = false) {
   const id = ++statusId
   try {
     const data = await request<Status>({ action: 'status' })
     if (id === statusId) {
       status.value = data
       statusError.value = ''
+      if (extension && initial) {
+        updateHint.value = prepareReload(data.extensionVersion, () => {
+          updateHint.value = '扩展更新中断，下次打开时会重试。'
+        })
+      }
     }
   } catch (error) {
     if (id === statusId) {
@@ -187,8 +195,12 @@ function refresh() {
 }
 
 onMounted(async () => {
-  loadStatus()
+  const initialStatus = loadStatus(true)
   if (import.meta.env.MODE === 'extension') {
+    if (migrating.value) {
+      await initialStatus
+      migrating.value = false
+    }
     readTab()
     const changed = () => { if (mode.value === 'current') readTab() }
     chrome.tabs.onActivated.addListener(changed)
@@ -206,7 +218,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="panel" :class="{ windows }">
+  <main v-if="migrating" class="panel"><section role="status">正在更新扩展，完成后请再次点开图标。</section></main>
+  <main v-else class="panel" :class="{ windows }">
     <header>
       <div class="line">
         <button v-if="extension && mode !== 'current' && !tabHint" class="close" aria-label="返回当前网页"
@@ -221,6 +234,7 @@ onMounted(async () => {
       </div>
     </header>
     <section>
+      <p v-if="updateHint" class="note" role="status">{{ updateHint }}</p>
       <template v-if="mode === 'manual'">
         <p v-if="tabHint && !text && !statusError" class="error">{{ tabHint }} <button @click="readTab">重试</button></p>
         <label for="address">网址、域名或 IP 地址</label>

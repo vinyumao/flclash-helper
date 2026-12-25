@@ -155,12 +155,20 @@ impl Backend {
         }));
         let connection = self.connection_status();
         let mut result = json!({
-            "count":self.store.count()?, "version":env!("CARGO_PKG_VERSION"),
+            "count":self.store.count()?,
             "connected":profiles["connected"], "total":profiles["total"],
             "running":profiles["running"], "supported":profiles["supported"],
             "browserConnected": connection["browserConnected"], "profiles":[],
         });
-        if !native {
+        if native {
+            // Legacy popups interpret "version" as a strict equality check.
+            // Never trigger a reload if local file preparation failed.
+            result["protocol"] = json!(ipc::PROTOCOL);
+            if connection["extensionError"].is_null() {
+                result["extensionVersion"] = json!(extension::VERSION);
+            }
+        } else {
+            result["version"] = json!(env!("CARGO_PKG_VERSION"));
             result["ruleMode"] = profiles["ruleMode"].clone();
             result["profiles"] = profiles["profiles"].clone();
             result["reason"] = profiles["reason"].clone();
@@ -404,6 +412,8 @@ mod tests {
             include_bytes!("../../extension/manifest.json"),
         )
         .unwrap();
+        std::fs::write(extension.join("reload.js"), b"worker").unwrap();
+        std::fs::write(extension.join("index.html"), b"popup").unwrap();
         let before = [
             Some(Instant::now()),
             Instant::now().checked_sub(Duration::from_secs(121)),

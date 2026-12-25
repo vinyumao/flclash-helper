@@ -56,9 +56,11 @@ jobs:
           const app = metadata.packages.find(pkg => pkg.name === 'flclash-helper')
           if (!/^\d+\.\d+\.\d+$/.test(version) ||
               version !== app?.version ||
-              version !== require('./package.json').version ||
-              version !== require('./extension/manifest.json').version) {
-            throw Error('Expected matching release versions')
+              version !== require('./package.json').version) {
+            throw Error('Expected matching desktop versions')
+          }
+          if (!/^\d+\.\d+\.\d+$/.test(require('./extension/manifest.json').version)) {
+            throw Error('Invalid extension version')
           }
           // Keep native drive letters and backslashes on MSVC. Cargo separates
           // encoded flags with ASCII 31, so paths with spaces remain intact.
@@ -83,6 +85,12 @@ jobs:
       # Only build an app on macOS. The Tauri DMG script requires a GUI.
       - name: Build Tauri bundle
         run: pnpm tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --locked
+      - name: Check bundled extension
+        shell: bash
+        run: |
+          test -s dist-extension/index.html
+          cmp extension/manifest.json dist-extension/manifest.json
+          cmp extension/reload.js dist-extension/reload.js
       - run: git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock
 
       - name: Ad-hoc sign and package macOS
@@ -94,6 +102,7 @@ jobs:
           app="FlClash Helper.app"
           output="$GITHUB_WORKSPACE/packages/FlClash-Helper_${VERSION}_aarch64"
           test -f "$bundle/$app/Contents/Resources/bundled-extension/manifest.json"
+          test -s "$bundle/$app/Contents/Resources/bundled-extension/reload.js"
           codesign --force --sign - --timestamp=none "$bundle/$app"
           codesign --verify --strict --deep "$bundle/$app"
           COPYFILE_DISABLE=1 tar -czf "$output.app.tar.gz" --uid 0 --gid 0 --uname root --gname wheel -C "$bundle" "$app"

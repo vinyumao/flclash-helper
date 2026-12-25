@@ -26,6 +26,7 @@ const ENDPOINT: &str = "session.json";
 const UNAVAILABLE: &str = "本机助手未响应，请启动桌面助手后重试";
 const UNKNOWN_RESULT: &str = "未收到操作结果，请先核对规则，再决定是否重试";
 const INVALID: &str = "无法识别扩展消息，请检查扩展并重新加载";
+pub const PROTOCOL: u64 = 1;
 
 fn read_frame(reader: &mut impl Read) -> io::Result<Value> {
     let mut length = [0; 4];
@@ -50,11 +51,20 @@ fn write_frame(writer: &mut impl Write, message: &Value) -> io::Result<()> {
 }
 
 pub fn validate(msg: &Value) -> Result<(), String> {
-    if msg
-        .get("version")
-        .is_some_and(|v| v != env!("CARGO_PKG_VERSION"))
-    {
-        return Err("扩展与助手版本不一致，请在浏览器扩展页重新加载扩展".into());
+    // Before 0.1.3 the popup only sent its manifest version. Local desktop
+    // forwarding (e.g. a second launch) has no browser or version fields.
+    match (msg.get("protocol"), msg.get("version")) {
+        (Some(protocol), Some(version)) if protocol.as_u64() == Some(PROTOCOL) => {
+            let version = version.as_str().ok_or(INVALID)?;
+            if !semver::Version::parse(version)
+                .is_ok_and(|v| v.pre.is_empty() && v.build.is_empty())
+            {
+                return Err(INVALID.into());
+            }
+        }
+        (None, Some(version)) if matches!(version.as_str(), Some("0.1.0" | "0.1.1" | "0.1.2")) => {}
+        (None, None) if msg.get("browser").is_none() => {}
+        _ => return Err("扩展通信协议不兼容，请更新助手并重新加载扩展".into()),
     }
     if msg
         .get("browser")
@@ -73,7 +83,8 @@ pub fn validate(msg: &Value) -> Result<(), String> {
     };
     let fields = msg.as_object().ok_or(INVALID)?;
     if fields.keys().any(|k| {
-        !matches!(k.as_str(), "action" | "browser" | "version") && !keys.contains(&k.as_str())
+        !matches!(k.as_str(), "action" | "browser" | "version" | "protocol")
+            && !keys.contains(&k.as_str())
     }) || ["host", "target"].iter().any(|k| {
         msg[k]
             .as_str()
@@ -279,7 +290,7 @@ mod tests {
     #[test]
     fn native_messages_are_framed_and_restricted() {
         let mut frame = Vec::new();
-        let message = json!({"action":"preview","host":"bücher.example","exact":false,"browser":"chrome","version":env!("CARGO_PKG_VERSION")});
+        let message = json!({"action":"preview","host":"bücher.example","exact":false,"browser":"chrome","version":extension::VERSION,"protocol":PROTOCOL});
         write_frame(&mut frame, &message).unwrap();
         assert_eq!(
             u32::from_ne_bytes(frame[..4].try_into().unwrap()) as usize,
@@ -287,6 +298,10 @@ mod tests {
         );
         assert_eq!(read_frame(&mut frame.as_slice()).unwrap(), message);
         validate(&message).unwrap();
+        for version in ["0.1.0", "0.1.1", "0.1.2"] {
+            validate(&json!({"action":"status","version":version,"browser":"edge"})).unwrap();
+        }
+        validate(&json!({"action":"status","version":"1.4.2","protocol":PROTOCOL})).unwrap();
         assert!(read_frame(&mut &frame[..frame.len() - 1]).is_err());
         assert!(read_frame(&mut u32::MAX.to_ne_bytes().as_slice()).is_err());
         for msg in [
@@ -294,6 +309,12 @@ mod tests {
             json!({"action":"list"}),
             json!({"action":"connect","profiles":[]}),
             json!({"action":"status","version":"0.0.0"}),
+            json!({"action":"status","version":"0.1.2","protocol":2}),
+            json!({"action":"set","version":"0.1.3","protocol":0}),
+            json!({"action":"status","version":"0.1.3"}),
+            json!({"action":"status","protocol":PROTOCOL}),
+            json!({"action":"status","version":"invalid","protocol":PROTOCOL}),
+            json!({"action":"status","browser":"chrome"}),
             json!({"action":"preview","host":"https://example.org","exact":true}),
             json!({"action":"status","extra":true}),
         ] {

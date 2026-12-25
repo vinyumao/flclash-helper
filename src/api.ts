@@ -32,6 +32,7 @@ export interface ConnectionStatus {
 export interface Status extends ConnectionStatus {
   count: number
   version: string
+  extensionVersion?: string
   connected: number
   total: number
   running: boolean
@@ -50,6 +51,7 @@ export interface Status extends ConnectionStatus {
 export const extension = import.meta.env.MODE === 'extension'
 export const windows = /Windows/i.test(navigator.userAgent)
 type Message = { action: string; [field: string]: unknown }
+const protocol = 1
 
 async function nativeRequest(message: Message) {
   if (!['status', 'preview', 'set', 'remove', 'undo', 'open'].includes(message.action)) {
@@ -59,15 +61,15 @@ async function nativeRequest(message: Message) {
   const browser: Browser = /\bEdg\//.test(navigator.userAgent) ? 'edge' : 'chrome'
   let reply
   try {
-    reply = await chrome.runtime.sendNativeMessage('io.github.flclash_helper', { ...message, version, browser })
+    reply = await chrome.runtime.sendNativeMessage('io.github.flclash_helper', { ...message, version, browser, protocol })
   } catch (error) {
     if (/not found|forbidden|access .* denied/i.test(String(error))) {
       throw new Error('未找到本机宿主或未获授权。请在桌面助手的「扩展与设置」中重新准备扩展。')
     }
     throw new Error('无法连接本机助手。请启动桌面助手，检查扩展是否已启用，再重试。')
   }
-  if (reply?.version && reply.version !== version) {
-    throw new Error('扩展与助手版本不一致，请在浏览器扩展页重新加载扩展。')
+  if (message.action === 'status' && !reply?.error && reply?.protocol !== protocol) {
+    throw new Error('扩展通信协议不兼容，请更新助手并重新加载扩展。')
   }
   return reply
 }
