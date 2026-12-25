@@ -227,10 +227,7 @@ fn insert_before_match(arg: &str, statements: &[&[&str]]) -> bool {
                 }
                 fixed
                     if fixed == value
-                        || literal(fixed).is_some_and(|s| literal(value) == Some(s)) =>
-                {
-                    ()
-                }
+                        || literal(fixed).is_some_and(|s| literal(value) == Some(s)) => {}
                 _ => return false,
             }
         }
@@ -291,33 +288,21 @@ fn supported(text: &str) -> bool {
             [a, ".", "rules", "=", b, ".", "rules", "||", "[", "]"] if *a == arg && *b == arg => (),
             [a, ".", "rules", ".", "push" | "unshift", "(", rule, ")"]
             | [a, "[", "\"rules\"" | "'rules'", "]", ".", "push" | "unshift", "(", rule, ")"]
-                if *a == arg && literal(rule).is_some_and(|s| s.contains(',')) =>
-            {
-                ()
-            }
+                if *a == arg && literal(rule).is_some_and(|s| s.contains(',')) => {}
             [a, "[", key, "]", "=", b, "[", other, "]", "||", "{", "}"]
                 if *a == arg
                     && *b == arg
                     && literal(key) == Some("rule-providers")
-                    && literal(other) == literal(key) =>
-            {
-                ()
-            }
+                    && literal(other) == literal(key) => {}
             [a, "[", key, "]", "[", name, "]", "=", "{", fields @ .., "}"]
                 if *a == arg
                     && literal(key) == Some("rule-providers")
                     && literal(name).is_some_and(|s| {
                         !s.is_empty() && !matches!(s, "__proto__" | "constructor" | "prototype")
                     })
-                    && provider(fields) =>
-            {
-                ()
-            }
+                    && provider(fields) => {}
             [a, ".", "rules", "=", "[", rule, ",", ".", ".", ".", b, ".", "rules", "]"]
-                if *a == arg && *b == arg && literal(rule).is_some_and(|s| s.contains(',')) =>
-            {
-                ()
-            }
+                if *a == arg && *b == arg && literal(rule).is_some_and(|s| s.contains(',')) => {}
             _ => return false,
         }
     }

@@ -481,6 +481,7 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
                 }
             }
         }
+        let profile_id = id.to_string();
         if let Some(source) = original_script(&tx, home, p, old.as_ref())? {
             if let Some(original) = old.as_ref().and_then(|b| b.original.as_ref()) {
                 source.verify(original)?;
@@ -488,7 +489,7 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
             if !msg["expectedProfiles"].as_array().is_some_and(|items| {
                 items
                     .iter()
-                    .any(|v| v["id"] == id.to_string() && v["scriptRevision"] == source.revision)
+                    .any(|v| v["id"] == profile_id && v["scriptRevision"] == source.revision)
             }) {
                 return Err(scripts::CHANGED.into());
             }
@@ -503,7 +504,6 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
                 return Err(MAPPING.into());
             }
             let revision = files::hash(&source);
-            let profile_id = id.to_string();
             if !msg["expectedProfiles"].as_array().is_some_and(|items| {
                 items
                     .iter()
