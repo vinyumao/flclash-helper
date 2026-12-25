@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 mod backend;
+mod connections;
 mod extension;
 mod integration;
 mod ipc;
@@ -114,6 +115,7 @@ fn run(background: bool) -> Result<(), Box<dyn std::error::Error>> {
             let needs_retry = backend.needs_retry();
             let monochrome = backend.monochrome_tray;
             app.manage(Shared::new(backend));
+            backend::start_monitor(app.handle().clone())?;
             windows::tray(app.handle(), needs_retry, monochrome)?;
             let handle = app.handle().clone();
             ipc::listen(&root, move |message| {

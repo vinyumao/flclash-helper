@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue'
-import { errorText, request, windows, type Browser, type ConnectionStatus, type Status } from './api'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { errorText, request, windows, type Browser, type ConnectionStatus, type ControllerState, type Status } from './api'
+import { controllerLabels } from './labels'
 import Icon from './Icon.vue'
 import colorIcon from '../artwork/icon.svg'
 import monoIcon from '../src-tauri/icons/tray-mono.png'
@@ -18,6 +19,28 @@ const justChecked = ref(false)
 const recent = ref({ chrome: false, edge: false })
 const connected = computed(() => recent.value[browser.value])
 const extensionError = ref('')
+const controller = ref<ControllerState>()
+const controllerError = ref('')
+const checkingController = ref(false)
+async function checkController() {
+  if (checkingController.value) return
+  checkingController.value = true
+  controllerError.value = ''
+  try {
+    const result = await request<{ connection: ControllerState }>({ action: 'checkController' })
+    controller.value = result.connection
+  } catch (error) {
+    controller.value = undefined
+    controllerError.value = errorText(error)
+  } finally {
+    checkingController.value = false
+  }
+}
+onActivated(() => {
+  checkController()
+  window.addEventListener('focus', checkController)
+})
+onDeactivated(() => window.removeEventListener('focus', checkController))
 const expiryTimers: Partial<Record<Browser, ReturnType<typeof setTimeout>>> = {}
 let feedbackTimer: ReturnType<typeof setTimeout>
 
@@ -135,7 +158,7 @@ async function copy(value: string) {
       field.select()
       if (!document.execCommand('copy')) throw new Error()
     } catch {
-      connectionError.value = '复制失败，请选择上方文字并手动复制。'
+      connectionError.value = '复制失败，请检查剪贴板权限后重试。'
       return
     } finally {
       field.remove()
@@ -325,6 +348,18 @@ async function install() {
         </div>
       </div>
     </section>
+    <section class="box">
+      <div class="row">
+        <div>
+          <strong>请求域名 · 近期连接</strong>
+          <p role="status" :class="checkingController ? '' : controllerError || controller === 'unavailable' || controller === 'unreadable' ? 'error' : controller === 'available' ? 'success' : 'caution'">
+            {{ checkingController ? '正在检查 FlClash 外部控制器…' : controllerError || (controller && controllerLabels[controller]) }}
+          </p>
+        </div>
+        <button class="plain" :disabled="checkingController" @click="checkController"><Icon name="refresh"/>{{ checkingController ? '检查中…' : '重新检查' }}</button>
+      </div>
+      <p>助手自动读取本机控制器配置，后台采集同域名连接的分流结果。记录只在内存中保留 5 分钟，退出助手即清除。密钥不会发给扩展。</p>
+    </section>
     <section class="box tray-style">
       <div class="row">
         <div>
@@ -392,7 +427,7 @@ async function install() {
 .step strong { font-size: 14px; line-height: 23px }
 .step p { margin-top: 3px; line-height: 1.55 }
 .copyfield { display: flex; align-items: center; flex-wrap: wrap; background: #f3f6fa; border-radius: 9px; margin-top: 8px; padding: 6px 7px 6px 12px; gap: 6px }
-.copyfield code { font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; user-select: all; color: #2f4762; flex: 1 1 235px }
+.copyfield code { font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; color: #2f4762; flex: 1 1 235px }
 .copyfield .plain { font-size: 12px; border-radius: 7px }
 .caption { font-size: 12px; color: var(--muted) }
 .connection > div { flex: 1 1 320px; min-width: 0 }

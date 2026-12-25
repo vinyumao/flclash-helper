@@ -5,10 +5,14 @@ mod files;
 mod platform;
 mod policy;
 mod publish;
+mod scripts;
 #[cfg(test)]
 mod tests;
 
-use crate::rules::Rule;
+use crate::{
+    connections::{Controller, ControllerIssue},
+    rules::Rule,
+};
 use database::{Checked, Profile};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -42,6 +46,8 @@ const CACHE: &str = "助手规则集缺失，请重试规则分发。";
 #[derive(Clone, Serialize, Deserialize)]
 struct Binding {
     sid: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<scripts::Original>,
     stamp: i64,
     target: String,
     rules: [i64; 9],
@@ -95,9 +101,11 @@ impl State {
         for (&id, next) in &self.staged {
             let p = profile(profiles, id)?;
             let old = self.active.get(&id);
-            let committed = if p.script == next.as_ref().map(|b| b.sid) {
+            // Outside the helper, a scripted profile still has a script ID.
+            let original = old.or(next.as_ref()).and_then(Binding::original_id);
+            let committed = if p.script == next.as_ref().map(|b| b.sid).or(original) {
                 true
-            } else if p.script == old.map(|b| b.sid) {
+            } else if p.script == old.map(|b| b.sid).or(original) {
                 false
             } else {
                 return Err(database::MODIFIED.into());
@@ -128,10 +136,7 @@ impl State {
         }
         // Check every row before deleting anything, even after an interrupted batch.
         for (id, b, providers) in cleanup {
-            files::remove(
-                &files::script(home, b.sid),
-                &files::hash(policy::script(&b.target).as_bytes()),
-            )?;
+            files::remove(&files::script(home, b.sid), &b.script_hash())?;
             if providers {
                 for (i, hash) in b.hashes.iter().enumerate() {
                     files::remove(&files::provider(home, id, i), hash)?;
@@ -158,11 +163,38 @@ fn profile(profiles: &[Profile], id: i64) -> Result<&Profile> {
         .ok_or_else(|| UNKNOWN.into())
 }
 
+impl Binding {
+    fn original_id(&self) -> Option<i64> {
+        self.original.as_ref().map(|s| s.sid)
+    }
+
+    fn script_hash(&self) -> String {
+        match &self.original {
+            Some(s) => s.combined_hash.clone(),
+            None => files::hash(policy::script(&self.target).as_bytes()),
+        }
+    }
+}
+
 fn check_script(home: &Path, b: &Binding) -> Result<()> {
-    if files::read(&files::script(home, b.sid))? != policy::script(&b.target).as_bytes() {
+    if files::digest(&files::script(home, b.sid))? != Some(b.script_hash()) {
         return Err(database::MODIFIED.into());
     }
     Ok(())
+}
+
+fn original_script(
+    db: &Connection,
+    home: &Path,
+    p: &Profile,
+    binding: Option<&Binding>,
+) -> Result<Option<scripts::Source>> {
+    let sid = match binding {
+        Some(b) => b.original_id(),
+        None => p.script,
+    };
+    sid.map(|id| scripts::Source::load(db, home, id))
+        .transpose()
 }
 
 fn inspect(home: &Path, id: i64, b: &Binding) -> Result<[Option<String>; 9]> {
@@ -178,14 +210,8 @@ fn inspect(home: &Path, id: i64, b: &Binding) -> Result<[Option<String>; 9]> {
     Ok(hashes)
 }
 
-#[cfg(test)]
-fn rule_mode(_: &Path) -> Option<bool> {
-    None
-}
-
-#[cfg(not(test))]
-fn rule_mode(home: &Path) -> Option<bool> {
-    #[cfg(target_os = "macos")]
+fn clash_patch(home: &Path) -> Option<Value> {
+    #[cfg(all(target_os = "macos", not(test)))]
     let raw = {
         let path = home
             .parent()?
@@ -199,18 +225,40 @@ fn rule_mode(home: &Path) -> Option<bool> {
             .as_string()?
             .to_owned()
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), test))]
     let raw =
         serde_json::from_slice::<Value>(&files::read(&home.join("shared_preferences.json")).ok()?)
             .ok()?["flutter.config"]
             .as_str()?
             .to_owned();
-    let config: Value = serde_json::from_str(&raw).ok()?;
-    match config["patchClashConfig"]["mode"].as_str()? {
+    let mut config: Value = serde_json::from_str(&raw).ok()?;
+    config
+        .as_object_mut()?
+        .remove("patchClashConfig")
+        .filter(Value::is_object)
+}
+
+fn rule_mode(home: &Path) -> Option<bool> {
+    match clash_patch(home)?["mode"].as_str()? {
         "rule" => Some(true),
         "global" | "direct" => Some(false),
         _ => None,
     }
+}
+
+// Probe under the same mutex as subscription changes. Never reuse an old
+// secret across a restart, controller toggle or partial preferences write.
+pub fn controller() -> std::result::Result<Controller, ControllerIssue> {
+    let home = platform::discover().map_err(|_| ControllerIssue::Unreadable)?;
+    let running = platform::running(&home).map_err(|_| ControllerIssue::Unreadable)?;
+    controller_at(&home, running)
+}
+
+fn controller_at(home: &Path, running: bool) -> std::result::Result<Controller, ControllerIssue> {
+    if !running {
+        return Err(ControllerIssue::Stopped);
+    }
+    Controller::from_patch(&clash_patch(home).ok_or(ControllerIssue::Unreadable)?)
 }
 
 fn status_at(root: &Path, home: &Path) -> Result<Value> {
@@ -237,9 +285,22 @@ fn snapshot(
         let source = files::read(&files::source(home, p.id));
         let revision = source.as_ref().ok().map(|v| files::hash(v));
         let options_for_profile = || policy::analyze(source.as_deref().map_err(Clone::clone)?);
+        let binding = state.active.get(&p.id);
+        let staged = state.staged.get(&p.id);
+        let prior = original_script(
+            db,
+            home,
+            p,
+            binding.or_else(|| staged.and_then(Option::as_ref)),
+        );
+        let script_revision = prior
+            .as_ref()
+            .ok()
+            .and_then(|s| s.as_ref())
+            .map(|s| s.revision.clone());
         // A staged transaction must still offer an action after a crash, including
         // when no previous mapping existed and some provider files are present.
-        if let Some(next) = state.staged.get(&p.id) {
+        if let Some(next) = staged {
             let mut options = options_for_profile().unwrap_or_default();
             let target = next
                 .as_ref()
@@ -248,21 +309,26 @@ fn snapshot(
             if next.is_none() {
                 options = policy::Choices::default();
             }
-            let bound = p.script.is_some() || next.is_none() || options.is_empty();
+            let bound = binding.is_some()
+                || next.as_ref().is_some_and(|b| p.script == Some(b.sid))
+                || next.is_none()
+                || options.is_empty();
             profiles.push(
                 json!({"id":p.id.to_string(),"name":p.name,"revision":revision,"origin":p.origin,"kind":p.kind,"connected":bound,
-                "options":options.groups,"nodes":options.nodes,"target":if bound {None}else{target},
+                "options":options.groups,"nodes":options.nodes,"target":if bound {None}else{target},"scriptRevision":script_revision,
                 "reason":"上次操作中断。重新确认接入，或点「解除接入」清理助手记录。"}),
             );
             continue;
         }
-        let binding = state.active.get(&p.id);
         let mut options = policy::Choices::default();
         let mut target = binding.map(|b| b.target.clone());
         let result = (|| -> Result<()> {
             if let Some(b) = binding {
                 database::verify(db, p, b, true)?;
                 check_script(home, b)?;
+                if let Some(original) = &b.original {
+                    prior?.ok_or(scripts::CHANGED)?.verify(original)?;
+                }
                 let hashes = inspect(home, p.id, b)?;
                 options = options_for_profile()?;
                 if !options.supports_binding(&b.target) {
@@ -274,6 +340,9 @@ fn snapshot(
                 }
             } else {
                 database::available(db, p)?;
+                if let Some(script) = prior? {
+                    script.compatible()?;
+                }
                 for i in 0..9 {
                     if files::exists(&files::provider(home, p.id, i))? {
                         return Err(files::CONFLICT.into());
@@ -291,7 +360,7 @@ fn snapshot(
         connected += usize::from(attached && result.is_ok());
         profiles.push(
             json!({"id":p.id.to_string(),"name":p.name,"revision":revision,"origin":p.origin,"kind":p.kind,"connected":attached,
-            "options":options.groups,"nodes":options.nodes,"target":target,"reason":result.err()}),
+            "options":options.groups,"nodes":options.nodes,"target":target,"scriptRevision":script_revision,"reason":result.err()}),
         );
     }
     let missing: std::collections::BTreeSet<_> = state
@@ -313,8 +382,8 @@ fn snapshot(
         Some(UNKNOWN)
     } else if connected < state.active.len() {
         Some("部分接入需要处理，请检查下方提示。")
-    } else if running {
-        Some("接入、修改映射或解除前，请从菜单栏或托盘完全退出 FlClash。日常增删规则无需退出。")
+    } else if running && cfg!(target_os = "macos") {
+        Some("接入、更改映射或解除时，需确认重启 FlClash。日常增删规则无需重启。")
     } else {
         None
     };
@@ -386,6 +455,8 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
     state.recover(home, &tx, &rows)?;
     let payloads = publish::payloads(rules)?;
     let mut sources = BTreeMap::new();
+    let mut originals = BTreeMap::new();
+    let mut scripts = BTreeMap::new();
     for (&id, choice) in &requests {
         let p = profile(&rows, id)?;
         let mut old = state.active.get(&id).cloned();
@@ -409,6 +480,22 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
                     return Err(files::CONFLICT.into());
                 }
             }
+        }
+        if let Some(source) = original_script(&tx, home, p, old.as_ref())? {
+            if let Some(original) = old.as_ref().and_then(|b| b.original.as_ref()) {
+                source.verify(original)?;
+            }
+            if !msg["expectedProfiles"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|v| v["id"] == id.to_string() && v["scriptRevision"] == source.revision)
+            }) {
+                return Err(scripts::CHANGED.into());
+            }
+            if choice.is_some() {
+                source.compatible()?;
+            }
+            originals.insert(id, source);
         }
         let next = if let Some(target) = choice {
             let source = files::read(&files::source(home, id))?;
@@ -440,6 +527,7 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
                 Some(b) => b,
                 None => Binding {
                     sid,
+                    original: None,
                     stamp,
                     target: target.clone(),
                     rules: std::array::from_fn(|_| new_id()),
@@ -451,6 +539,13 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
             b.sid = sid;
             b.stamp = stamp;
             b.target = target.clone();
+            if let Some(source) = originals.get(&id) {
+                let (original, script) = source.compose(target);
+                b.original = Some(original);
+                scripts.insert(id, script);
+            } else {
+                scripts.insert(id, policy::script(target));
+            }
             Some(b)
         } else {
             if old.is_none() {
@@ -475,18 +570,19 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
             let updated = profile(&after, id)?;
             match next {
                 Some(b) => database::verify(&tx, updated, b, true)?,
-                None => database::available(&tx, updated)?,
+                None => {
+                    if updated.script != state.active[&id].original_id() {
+                        return Err(database::MODIFIED.into());
+                    }
+                    database::available(&tx, updated)?;
+                }
             }
         }
         state.save()?;
         let result = (|| -> Result<()> {
             for (&id, next) in &state.staged {
                 if let Some(b) = next {
-                    files::replace(
-                        &files::script(home, b.sid),
-                        None,
-                        policy::script(&b.target).as_bytes(),
-                    )?;
+                    files::replace(&files::script(home, b.sid), None, scripts[&id].as_bytes())?;
                     if !state.active.contains_key(&id) {
                         for (i, content) in payloads.iter().enumerate() {
                             files::replace(
@@ -502,6 +598,9 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
                 if files::digest(&files::source(home, id))? != Some(digest) {
                     return Err("订阅已变化，请重新检查并确认。".into());
                 }
+            }
+            for source in originals.values() {
+                source.unchanged(home)?;
             }
             tx.commit().checked()
         })();

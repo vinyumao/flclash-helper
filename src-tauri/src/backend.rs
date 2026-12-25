@@ -1,4 +1,5 @@
 use crate::{
+    connections::{self, History},
     extension, integration, ipc, lifecycle,
     rules::{Rule, Store},
     shortcut::Binding,
@@ -21,6 +22,7 @@ pub struct Backend {
     root: PathBuf,
     bundled: PathBuf,
     store: Store,
+    history: History,
     shortcut: Binding,
     pub monochrome_tray: bool,
     extension_error: Option<String>,
@@ -41,6 +43,7 @@ impl Backend {
             root: root.into(),
             bundled,
             store,
+            history: History::default(),
             shortcut: Binding::default(),
             monochrome_tray: matches!(
                 std::fs::read_to_string(root.join(TRAY_STYLE)).as_deref(),
@@ -181,7 +184,7 @@ impl Backend {
             }
             let mut reasons = Vec::new();
             if let Some(reason) = profiles["reason"].as_str() {
-                reasons.push(lifecycle::guidance(reason).to_owned());
+                reasons.push(reason.to_owned());
             }
             if let Some(target) = self.store.suspended_target()? {
                 reasons.push(format!(
@@ -256,6 +259,21 @@ impl Backend {
                 return Ok(reply);
             }
             "preview" | "list" => return self.store.read(msg),
+            "inspectHosts" if native => {
+                let rules = msg["hosts"]
+                    .as_array()
+                    .ok_or("缺少域名")?
+                    .iter()
+                    .map(|host| self.store.inspect(host.as_str().ok_or("域名无效")?))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let mut reply = json!({"rules":rules});
+                self.history.populate(msg, &mut reply, Instant::now());
+                return Ok(reply);
+            }
+            "checkController" if matches!(source, Source::Window(label) if windows::desktop_page(label) == Some("settings")) =>
+            {
+                return Ok(json!({}));
+            }
             "set" | "remove" | "undo" => {
                 let token = self.store.change(msg)?;
                 let reply = self.publish();
@@ -347,13 +365,61 @@ fn refresh(app: Option<&AppHandle>) {
     }
 }
 
+// Only the resident app starts this worker. The setup mutex protects
+// FlClash.lock probes, but is never held during HTTP, parsing or sleep.
+pub fn start_monitor(app: AppHandle) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("connection-monitor".into())
+        .spawn(move || {
+            let state = app.state::<Shared>();
+            connections::monitor(
+                || {
+                    let backend = state.lock().ok()?;
+                    if backend.closing {
+                        return None;
+                    }
+                    Some(integration::controller())
+                },
+                |sample| {
+                    let Ok(mut backend) = state.lock() else {
+                        return false;
+                    };
+                    if backend.closing {
+                        return false;
+                    }
+                    backend.history.record(sample, Instant::now());
+                    true
+                },
+            )
+        })?;
+    Ok(())
+}
+
 pub fn dispatch(app: &AppHandle, source: Source<'_>, message: &Value) -> Value {
     let state = app.state::<Shared>();
+    let mut controller = None;
     let result = state
         .lock()
         .map_err(|_| "本机助手遇到错误，请重启".to_owned())
-        .and_then(|mut backend| backend.execute(Some(app), source, message));
-    result.unwrap_or_else(|error| json!({"error":error}))
+        .and_then(|mut backend| {
+            let mut reply = backend.execute(Some(app), source, message)?;
+            if message["action"] == "checkController" {
+                match integration::controller() {
+                    Ok(current) => controller = Some(current),
+                    Err(issue) => reply["connection"] = json!(issue),
+                }
+            }
+            Ok(reply)
+        });
+    // Both callers run on worker threads. Release the rule writer lock before HTTP.
+    let mut reply = result.unwrap_or_else(|error| json!({"error":error}));
+    if let Some(controller) = controller {
+        reply["connection"] = match tauri::async_runtime::block_on(controller.check()) {
+            Ok(()) => json!("available"),
+            Err(issue) => json!(issue),
+        };
+    }
+    reply
 }
 
 fn open_folder(path: &Path) -> Result<(), String> {
@@ -376,6 +442,52 @@ fn open_folder(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_is_bounded_read_only_and_prefers_exact_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        for (target, kind, policy) in [
+            ("example.org", "suffix", "direct"),
+            ("a.example.org", "exact", "reject"),
+            ("192.0.2.1", "ipv4", "proxy"),
+        ] {
+            backend
+                .store
+                .change(&json!({"action":"set","target":target,"kind":kind,"policy":policy}))
+                .unwrap();
+        }
+        let mut msg = json!({"action":"inspectHosts","browser":"chrome","protocol":1,"version":"0.1.5",
+            "hosts":["a.example.org","b.example.org","192.0.2.1","192.0.2.2"]});
+        let reply = backend.execute(None, Source::Native, &msg).unwrap();
+        assert_eq!(
+            reply["rules"],
+            json!([{"policy":"reject","inherited":false},
+            {"policy":"direct","inherited":true},{"policy":"proxy","inherited":false},{"policy":null}])
+        );
+        for hosts in [
+            json!(["https://example.org/path"]),
+            json!(["example.org:80"]),
+            json!([]),
+            json!(vec!["example.org"; 129]),
+        ] {
+            msg["hosts"] = hosts;
+            assert!(ipc::validate(&msg).is_err());
+        }
+        msg["hosts"] = json!(["example.org"]);
+        msg["port"] = json!(80);
+        assert!(ipc::validate(&msg).is_err());
+        assert!(ipc::validate(&json!({"action":"setController","port":80})).is_err());
+        assert!(ipc::validate(&json!({"action":"checkController"})).is_err());
+        assert!(backend
+            .execute(
+                None,
+                Source::Window("quick"),
+                &json!({"action":"setController","port":80})
+            )
+            .is_err());
+        assert_eq!(backend.store.count().unwrap(), 3);
+    }
 
     #[test]
     fn tray_icon_defaults_to_color_and_only_persists_successful_switches() {

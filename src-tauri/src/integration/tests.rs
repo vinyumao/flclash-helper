@@ -3,6 +3,89 @@ use crate::rules::{Kind, Policy};
 use std::fs;
 use tempfile::TempDir;
 
+#[test]
+fn controller_reads_fresh_preferences_and_does_not_reuse_stale_secrets() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let home = dir.path();
+    let path = home.join("shared_preferences.json");
+    let save = |address: &str, secret: &str| {
+        let config = json!({"patchClashConfig":{"mode":"rule","external-controller":address,"secret":secret}});
+        fs::write(
+            &path,
+            json!({"flutter.config":config.to_string()}).to_string(),
+        )
+        .unwrap();
+    };
+    assert!(matches!(
+        controller_at(home, false),
+        Err(ControllerIssue::Stopped)
+    ));
+    assert!(matches!(
+        controller_at(home, true),
+        Err(ControllerIssue::Unreadable)
+    ));
+    save("", "ignored");
+    assert!(matches!(
+        controller_at(home, true),
+        Err(ControllerIssue::Disabled)
+    ));
+    assert_eq!(rule_mode(home), Some(true));
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        for token in ["first", "second", "invalid"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let lines = BufReader::new(&stream)
+                .lines()
+                .map(|s| s.unwrap().to_lowercase())
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            assert!(lines[0].starts_with("get /connections "));
+            assert!(lines.contains(&format!("authorization: bearer {token}")));
+            let status = if token == "invalid" {
+                "401 Unauthorized"
+            } else {
+                "200 OK"
+            };
+            let body =
+                json!({"connections":[{"metadata":{"host":"private.example.org"}}]}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    for token in ["first", "second", "invalid"] {
+        save(&address, token);
+        let before = fs::read(&path).unwrap();
+        let controller = controller_at(home, true).unwrap();
+        let result = tauri::async_runtime::block_on(controller.check());
+        assert_eq!(result.is_ok(), token != "invalid");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    server.join().unwrap();
+    fs::write(&path, b"{").unwrap();
+    assert!(matches!(
+        controller_at(home, true),
+        Err(ControllerIssue::Unreadable)
+    ));
+    save("", "");
+    assert!(matches!(
+        controller_at(home, true),
+        Err(ControllerIssue::Disabled)
+    ));
+}
+
 // Only synthetic fixtures. A real installation is never discovered in tests.
 const TABLES: &str = r#"
 PRAGMA journal_mode=WAL;
@@ -122,6 +205,166 @@ fn rules() -> Vec<Rule> {
         policy,
     })
     .to_vec()
+}
+
+// Same structure as a local rule-provider override, with no real addresses.
+const ADD_PROVIDER: &str = r#"const main = (config) => {
+  config["rule-providers"] = config["rule-providers"] || {};
+  config["rule-providers"]["extra"] = { type: "http", behavior: "domain", format: "yaml", url: "https://example.test/extra.txt", path: "./extra.yaml", interval: 86400 };
+  const rules = (config.rules || []).filter(r => !r.startsWith("RULE-SET,extra,"));
+  const i = rules.findIndex(r => r.trim().toUpperCase().startsWith("MATCH,"));
+  rules.splice(i < 0 ? rules.length : i, 0, "RULE-SET,extra,group");
+  config.rules = rules;
+  return config;
+}"#;
+
+fn scripted_lab() -> Lab {
+    let lab = Lab::new(false);
+    // Use the same original script for two different profiles.
+    lab.db()
+        .execute_batch("UPDATE profiles SET extend_type='script',script_id=7 WHERE id=1")
+        .unwrap();
+    fs::create_dir(lab.home.join("scripts")).unwrap();
+    fs::write(files::script(&lab.home, 7), ADD_PROVIDER).unwrap();
+    lab
+}
+
+#[test]
+fn compose_remap_and_release_restore_exact_shared_binding() {
+    let lab = scripted_lab();
+    let original = files::script(&lab.home, 7);
+    let initial = status_at(&lab.root, &lab.home).unwrap();
+    assert!(initial["profiles"][0]["scriptRevision"].is_string());
+    assert!(initial["profiles"][0]["reason"].is_null());
+    assert!(!initial.to_string().contains("extra.txt"));
+    lab.configure(both(), true, &rules()).unwrap();
+    let active = State::load(&lab.root).unwrap().active;
+    assert!(active[&2].original.is_none());
+    let first = files::script(&lab.home, active[&1].sid);
+    let code = fs::read_to_string(&first).unwrap();
+    assert_eq!(code.matches(ADD_PROVIDER).count(), 1);
+    assert!(code.contains("applyHelper(prior(config))"));
+    assert!(code.contains("fh-v1-exact-direct"));
+    assert_eq!(lab.send(&[])["state"], "pending");
+    lab.configure(json!([{"id":"1","target":"node"}]), true, &[])
+        .unwrap();
+    let state = State::load(&lab.root).unwrap();
+    assert_eq!(state.active[&1].original_id(), Some(7));
+    assert!(!first.exists());
+    let second = files::script(&lab.home, state.active[&1].sid);
+    assert_eq!(
+        fs::read_to_string(&second)
+            .unwrap()
+            .matches(ADD_PROVIDER)
+            .count(),
+        1
+    );
+    assert_eq!(database::profiles(&lab.db()).unwrap()[2].script, Some(7));
+    lab.configure(json!(["1", "2"]), false, &[]).unwrap();
+    let db = lab.db();
+    let rows = database::profiles(&db).unwrap();
+    assert_eq!(rows[0].ext, "script");
+    assert_eq!(rows[0].script, Some(7));
+    assert_eq!(rows[1].ext, "standard");
+    assert_eq!(rows[1].script, None);
+    assert_eq!(rows[2].script, Some(7));
+    assert_eq!(fs::read_to_string(&original).unwrap(), ADD_PROVIDER);
+    assert!(!second.exists());
+    assert_eq!(db.query_row("SELECT count(*) FROM scripts WHERE id=7 AND label='Prior' AND last_update_time=1 AND url IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM rules", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn script_changes_cannot_bypass_confirmation_or_replace_user_files() {
+    let lab = scripted_lab();
+    let original = files::script(&lab.home, 7);
+    let pick = json!([{"id":"1","target":"group"}]);
+    let request = lab.selection(pick.clone(), true).unwrap();
+    let edited = "function main(c) { c.rules.unshift('DOMAIN,example.test,DIRECT'); return c; }";
+    fs::write(&original, edited).unwrap();
+    assert!(configure(&lab.root, &lab.home, &request, &[]).is_err());
+    lab.configure(pick, true, &[]).unwrap();
+    let active = State::load(&lab.root).unwrap().active;
+    let combined = files::script(&lab.home, active[&1].sid);
+    let copy = fs::read(&combined).unwrap();
+    fs::write(&original, ADD_PROVIDER).unwrap();
+    assert_eq!(lab.send(&rules())["state"], "partial");
+    assert!(lab.configure(json!(["1"]), false, &[]).is_err());
+    assert_eq!(fs::read(&combined).unwrap(), copy);
+    fs::write(&original, edited).unwrap();
+    fs::write(&combined, "changed").unwrap();
+    assert!(lab.configure(json!(["1"]), false, &[]).is_err());
+    assert_eq!(fs::read_to_string(&combined).unwrap(), "changed");
+    assert_eq!(fs::read_to_string(&original).unwrap(), edited);
+    fs::write(&combined, copy).unwrap();
+    lab.db()
+        .execute_batch("DELETE FROM scripts WHERE id=7")
+        .unwrap();
+    assert!(lab.configure(json!(["1"]), false, &[]).is_err());
+    assert_eq!(
+        database::profiles(&lab.db()).unwrap()[0].script,
+        Some(active[&1].sid)
+    );
+}
+
+#[test]
+fn rejects_ambiguous_scripts_without_writing() {
+    let lab = scripted_lab();
+    let original = files::script(&lab.home, 7);
+    for text in [
+        "function main(c){ c.proxies=[]; return c; }",
+        "function main(c){ return c; } main({});",
+        "function main(c){ c.rules.push('RULE-SET,fh-v1-ip-direct,DIRECT'); return c; }",
+        "async function main(c){ return c; }",
+        "function main(c){ return\n c; }",
+    ] {
+        fs::write(&original, text).unwrap();
+        assert!(lab.configure(both(), true, &[]).is_err());
+        assert_eq!(fs::read_to_string(&original).unwrap(), text);
+    }
+    fs::write(&original, ADD_PROVIDER).unwrap();
+    lab.db()
+        .execute_batch("UPDATE scripts SET url='https://example.test/script' WHERE id=7")
+        .unwrap();
+    assert!(lab.configure(both(), true, &[]).is_err());
+    assert!(!lab.root.join("connections-v1.json").exists());
+    assert_eq!(database::profiles(&lab.db()).unwrap()[0].script, Some(7));
+}
+
+#[test]
+fn recover_scripted_profile_on_either_side_of_commit() {
+    let lab = scripted_lab();
+    let pick = json!([{"id":"1","target":"group"}]);
+    lab.configure(pick.clone(), true, &[]).unwrap();
+    let mut state = State::load(&lab.root).unwrap();
+    let b = state.active.remove(&1).unwrap();
+    state.staged.insert(1, Some(b.clone()));
+    state.save().unwrap();
+    lab.configure(pick.clone(), true, &[]).unwrap();
+    assert_eq!(State::load(&lab.root).unwrap().active[&1].sid, b.sid);
+
+    let mut state = State::load(&lab.root).unwrap();
+    state.staged.insert(1, None);
+    lab.configure(json!(["1"]), false, &[]).unwrap();
+    state.digest = files::digest(&state.path).unwrap();
+    state.save().unwrap();
+    lab.configure(json!(["1"]), false, &[]).unwrap();
+    assert_eq!(database::profiles(&lab.db()).unwrap()[0].script, Some(7));
+
+    let mut state = State::load(&lab.root).unwrap();
+    state.staged.insert(1, Some(b));
+    state.save().unwrap();
+    lab.configure(pick, true, &[]).unwrap();
+    lab.configure(json!(["1"]), false, &[]).unwrap();
+    assert_eq!(database::profiles(&lab.db()).unwrap()[0].script, Some(7));
+    assert_eq!(
+        fs::read_to_string(files::script(&lab.home, 7)).unwrap(),
+        ADD_PROVIDER
+    );
 }
 
 #[test]

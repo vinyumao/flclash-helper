@@ -2,6 +2,7 @@
 withDefaults(defineProps<{ name: string; size?: number }>(), { size: 16 })
 
 const paths: Record<string, string> = {
+  refresh: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7',
   'arrow-up-right': 'M5 19 19 5M6 5h13v13',
   send: 'M21 3 14 21l-4-7-7-4 18-7ZM10 14 21 3',
   ban: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM5.7 5.7l12.6 12.6',

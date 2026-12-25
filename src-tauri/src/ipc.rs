@@ -75,6 +75,25 @@ pub fn validate(msg: &Value) -> Result<(), String> {
     let keys: &[&str] = match msg["action"].as_str() {
         Some("status") => &[],
         Some("preview") => &["host", "exact"],
+        Some("inspectHosts") => {
+            let hosts = msg["hosts"].as_array().ok_or(INVALID)?;
+            if msg.get("browser").is_none()
+                || !(1..=128).contains(&hosts.len())
+                || hosts.iter().any(|value| {
+                    !value.as_str().is_some_and(|host| {
+                        (1..=253).contains(&host.len())
+                            && (host.parse::<std::net::Ipv6Addr>().is_ok()
+                                || (host.contains('.')
+                                    && host.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')
+                                    })))
+                    })
+                })
+            {
+                return Err(INVALID.into());
+            }
+            &["hosts"]
+        }
         Some("set") => &["target", "kind", "policy"],
         Some("remove") => &["target", "kind"],
         Some("undo") => &["token"],

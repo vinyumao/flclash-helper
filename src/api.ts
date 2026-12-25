@@ -2,6 +2,7 @@ export type Kind = 'suffix' | 'exact' | 'ipv4' | 'ipv6'
 export type Policy = 'direct' | 'proxy' | 'reject'
 export type View = 'rules' | 'settings' | 'setup' | 'quick'
 export type Browser = 'chrome' | 'edge'
+export type ControllerState = 'available' | 'disabled' | 'stopped' | 'unreadable' | 'unavailable'
 export interface Rule { target: string; kind: Kind; policy: Policy }
 export interface Preview {
   host: string
@@ -20,6 +21,7 @@ export interface Profile {
   id: string
   name: string
   connected: boolean
+  scriptRevision?: string | null
   options: string[]
   nodes: string[]
   target: string | null
@@ -54,7 +56,7 @@ type Message = { action: string; [field: string]: unknown }
 const protocol = 1
 
 async function nativeRequest(message: Message) {
-  if (!['status', 'preview', 'set', 'remove', 'undo', 'open'].includes(message.action)) {
+  if (!['status', 'preview', 'inspectHosts', 'set', 'remove', 'undo', 'open'].includes(message.action)) {
     throw new Error('请在桌面助手中完成此操作。')
   }
   const version = chrome.runtime.getManifest().version

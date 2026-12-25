@@ -89,27 +89,39 @@ pub(super) fn discover() -> Result<PathBuf, String> {
     Ok(home)
 }
 
+#[cfg(windows)]
+fn install_error(kind: std::io::ErrorKind, home: &Path) -> &'static str {
+    if kind != std::io::ErrorKind::NotFound {
+        return "无法读取 FlClash 安装记录，请检查注册表访问权限后重试。";
+    }
+    // A held lock is evidence of a running client, never permission to use its data.
+    if running(home) == Ok(true) {
+        return "检测到 FlClash 正在运行，但没有安装记录，可能使用了便携版。助手暂不支持便携版，请改用官方安装版（setup.exe）。";
+    }
+    "未找到 FlClash 安装记录。请使用官方安装程序（setup.exe）安装后重试，暂不支持便携版。"
+}
+
 #[cfg(all(not(test), windows))]
 pub(super) fn discover() -> Result<PathBuf, String> {
     use winreg::{
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
         RegKey,
     };
-    // Inno Setup's app_id from windows/packaging/exe/make_config.yaml.
-    // Require a registered install. A portable copy has no authoritative path.
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\728B3532-C74B-4870-9068-BE70FE12A3E6_is1",
-        KEY_READ | KEY_WOW64_64KEY,
-    ).map_err(|_| "未找到已安装的 FlClash，请使用官方安装程序安装后重试。")?;
-    let dir: String = key.get_value("InstallLocation").map_err(|_| PATH_ERROR)?;
-    let executable = PathBuf::from(dir).join("FlClash.exe");
-    check_path(&executable, false)?;
-    check_version(&executable)?;
     // path_provider_windows uses RoamingAppData/CompanyName/ProductName
     // from windows/runner/Runner.rc. LocalAppData is the cache.
     let home = dirs::data_dir()
         .ok_or(PATH_ERROR)?
         .join(r"com.follow\clash");
+    // Inno Setup's app_id from windows/packaging/exe/make_config.yaml.
+    // Require a registered install. A portable copy has no authoritative path.
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\728B3532-C74B-4870-9068-BE70FE12A3E6_is1",
+        KEY_READ | KEY_WOW64_64KEY,
+    ).map_err(|err| install_error(err.kind(), &home))?;
+    let dir: String = key.get_value("InstallLocation").map_err(|_| PATH_ERROR)?;
+    let executable = PathBuf::from(dir).join("FlClash.exe");
+    check_path(&executable, false)?;
+    check_version(&executable)?;
     check_path(&home, true)?;
     Ok(home)
 }
@@ -261,4 +273,22 @@ pub(super) fn offline(home: &Path) -> Result<File, String> {
         );
     }
     Ok(file)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn missing_install_distinguishes_running_client_from_stale_lock() {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let missing = install_error(NotFound, home);
+    assert!(missing.starts_with("未找到"));
+    fs::write(home.join("FlClash.lock"), "").unwrap();
+    assert_eq!(install_error(NotFound, home), missing);
+    let lock = offline(home).unwrap();
+    assert!(install_error(NotFound, home).contains("可能使用了便携版"));
+    assert!(install_error(PermissionDenied, home).contains("权限"));
+    drop(lock);
+    assert_eq!(install_error(NotFound, home), missing);
 }

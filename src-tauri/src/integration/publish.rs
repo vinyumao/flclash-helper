@@ -147,6 +147,9 @@ pub(super) fn distribute(home: &Path, state: &mut State, rules: &[Rule]) -> Resu
             let b = &state.active[&id];
             database::verify(&db, p, b, true)?;
             check_script(home, b)?;
+            if let Some(original) = &b.original {
+                super::scripts::Source::load(&db, home, original.sid)?.verify(original)?;
+            }
             // A renamed group is protected by the generated REJECT alias.
             // Keep sending removals and updated rules; never switch to DIRECT.
             let valid = policy::mapping_valid(&files::read(&files::source(home, id))?, &b.target)?;

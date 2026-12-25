@@ -13,7 +13,9 @@
 }
 * { box-sizing: border-box }
 body, h1, h2, h3, p { margin: 0 }
-.extension body { width: 358px; max-height: 600px }
+body { -webkit-user-select: none; user-select: none }
+input, textarea { -webkit-user-select: text; user-select: text }
+.extension body { width: 404px; max-height: 600px }
 button, textarea, input, select {
   font: inherit;
   color: inherit;

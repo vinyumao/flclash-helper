@@ -153,8 +153,11 @@ pub(super) fn available(c: &Connection, p: &Profile) -> Result<()> {
     if p.id <= 0 || !matches!(p.kind.as_str(), "file" | "url") {
         return Err("仅支持普通本地或远程订阅，请检查配置类型。".into());
     }
-    if p.ext != "standard" || p.script.is_some() {
-        return Err("订阅已有脚本或其他扩展，助手不会接管。".into());
+    if !matches!(
+        (p.ext.as_str(), p.script),
+        ("standard", None) | ("script", Some(1..))
+    ) {
+        return Err("订阅扩展类型或脚本绑定异常，助手不会接管。".into());
     }
     let conflict: bool = c
         .query_row(
@@ -270,15 +273,16 @@ pub(super) fn change(
             }
         }
     }
+    // Only the temporary helper script belongs to us. The previous script row
+    // stays intact, including when it is shared with another subscription.
+    let original = old.or(new).and_then(Binding::original_id);
+    let before = old.map(|b| b.sid).or(original);
+    let after = new.map(|b| b.sid).or(original);
+    let mode = |id: Option<i64>| if id.is_some() { "script" } else { "standard" };
     let updated = c
         .execute(
-            "UPDATE profiles SET extend_type=?1,script_id=?2 WHERE id=?3 AND script_id IS ?4",
-            params![
-                if new.is_some() { "script" } else { "standard" },
-                new.map(|b| b.sid),
-                id,
-                old.map(|b| b.sid)
-            ],
+            "UPDATE profiles SET extend_type=?1,script_id=?2 WHERE id=?3 AND script_id IS ?4 AND extend_type=?5",
+            params![mode(after), after, id, before, mode(before)],
         )
         .checked()?;
     if updated != 1 {

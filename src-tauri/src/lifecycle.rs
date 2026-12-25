@@ -8,19 +8,6 @@ type Result<T> = std::result::Result<T, String>;
 const CHANGED: &str = "FlClash 状态、订阅或代理组已变化，请重新检查并确认。";
 const CONFIRM: &str = "请在接入窗口核对影响范围并明确确认本次操作。";
 const MANUAL: &str = "请从菜单栏或系统托盘正常退出 FlClash，再重新检查并确认。";
-const OLD_GUIDANCE: &str =
-    "接入、修改映射或解除前，请从菜单栏或托盘完全退出 FlClash。日常增删规则无需退出。";
-
-pub fn guidance(reason: &str) -> &str {
-    if reason != OLD_GUIDANCE {
-        return reason;
-    }
-    if cfg!(target_os = "macos") {
-        "接入、更改映射或解除时，需确认重启 FlClash。日常增删规则无需重启。"
-    } else {
-        "日常增删规则无需退出 FlClash。"
-    }
-}
 
 trait Client {
     fn quit_and_wait(&mut self) -> Result<()>;

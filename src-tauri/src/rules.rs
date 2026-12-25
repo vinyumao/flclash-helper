@@ -185,6 +185,24 @@ impl Store {
             .map_err(db_error)
     }
 
+    // Keep batch replies positional and small enough for a native message.
+    pub fn inspect(&self, host: &str) -> Result<Value, String> {
+        let Ok(address) = Address::parse(host, true) else {
+            return Ok(Value::Null);
+        };
+        for (target, kind) in [(address.target, address.kind)]
+            .into_iter()
+            .chain(address.alternate)
+        {
+            if !self.suspended.contains(&(target.clone(), kind)) {
+                if let Some(rule) = lookup(&self.db, &target, kind)? {
+                    return Ok(json!({"policy":rule.policy,"inherited":kind == Kind::Suffix}));
+                }
+            }
+        }
+        Ok(json!({"policy":null}))
+    }
+
     pub fn read(&self, message: &Value) -> Result<Value, String> {
         match Read::deserialize(message).map_err(|_| "请检查查询参数")? {
             Read::Preview { host, exact } => {
