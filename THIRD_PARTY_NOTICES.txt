@@ -303,6 +303,7 @@ webview2-com-macros 0.8.1 · MIT · https://crates.io/crates/webview2-com-macros
 webview2-com-sys 0.39.1 · MIT · https://crates.io/crates/webview2-com-sys/0.39.1
 winapi 0.3.9 · MIT/Apache-2.0 · https://crates.io/crates/winapi/0.3.9
 winapi-util 0.1.11 · Unlicense OR MIT · https://crates.io/crates/winapi-util/0.1.11
+winapi-x86_64-pc-windows-gnu 0.4.0 · MIT/Apache-2.0 · https://crates.io/crates/winapi-x86_64-pc-windows-gnu/0.4.0
 window-vibrancy 0.8.1 · Apache-2.0 OR MIT · https://crates.io/crates/window-vibrancy/0.8.1
 windows 0.62.2 · MIT OR Apache-2.0 · https://crates.io/crates/windows/0.62.2
 windows-collections 0.3.2 · MIT OR Apache-2.0 · https://crates.io/crates/windows-collections/0.3.2
@@ -324,6 +325,7 @@ windows-sys 0.61.2 · MIT OR Apache-2.0 · https://crates.io/crates/windows-sys/
 windows-targets 0.52.6 · MIT OR Apache-2.0 · https://crates.io/crates/windows-targets/0.52.6
 windows-threading 0.2.1 · MIT OR Apache-2.0 · https://crates.io/crates/windows-threading/0.2.1
 windows-version 0.1.7 · MIT OR Apache-2.0 · https://crates.io/crates/windows-version/0.1.7
+windows_x86_64_gnu 0.52.6 · MIT OR Apache-2.0 · https://crates.io/crates/windows_x86_64_gnu/0.52.6
 windows_x86_64_msvc 0.52.6 · MIT OR Apache-2.0 · https://crates.io/crates/windows_x86_64_msvc/0.52.6
 winnow 1.0.5 · MIT · https://crates.io/crates/winnow/1.0.5
 winreg 0.55.0 · MIT · https://crates.io/crates/winreg/0.55.0
@@ -11634,7 +11636,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------
-windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.101.0, windows-result 0.101.0, windows-result 0.4.1, windows-strings 0.101.0, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
+windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.101.0, windows-result 0.101.0, windows-result 0.4.1, windows-strings 0.101.0, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_gnu 0.52.6, windows_x86_64_msvc 0.52.6
 
 Apache License
                            Version 2.0, January 2004
@@ -11839,7 +11841,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------
-windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.101.0, windows-result 0.101.0, windows-result 0.4.1, windows-strings 0.101.0, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
+windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.101.0, windows-result 0.101.0, windows-result 0.4.1, windows-strings 0.101.0, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_gnu 0.52.6, windows_x86_64_msvc 0.52.6
 
 MIT License
 

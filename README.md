@@ -73,7 +73,9 @@ pnpm build
 pnpm tauri build --bundles app
 ```
 
-Windows 将最后一行替换为 `pnpm tauri build --bundles nsis`。前端构建同时生成桌面资源和扩展目录。不要将签名私钥放入代码仓库。
+v0.1.0 提供 Apple 芯片 Mac 的 DMG 和 Windows x64 安装程序。该版 Windows 包使用 LLVM-MinGW 在 macOS 上交叉编译，并随包提供 WebView2Loader。尚未在 Windows 实机验收。
+
+在 Windows 本机构建时，将最后一行替换为 `pnpm tauri build --bundles nsis`。前端构建同时生成桌面资源和扩展目录。不要将签名私钥放入代码仓库。
 
 ## 许可
 
