@@ -1,16 +1,3 @@
-# Local instructions and development notes
-AGENTS.md
-AGENTS.override.md
-/docs/
-/FH-01.md
-
-# Local prototypes, raw screenshots and isolated experiments
-/*-prototype.html
-/flow-*.png
-/popup-comparison.png
-/verify.py
-/*.jsonl
-
 # Machine-specific files and signing material
 .DS_Store
 Thumbs.db
