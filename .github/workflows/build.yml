@@ -1,0 +1,125 @@
+name: Build desktop packages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            bundle: app
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        # package.json pins pnpm to 11.2.2.
+      - run: pnpm install --frozen-lockfile
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+
+      - name: Check versions and remap native build paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(pnpm --version)" = "11.2.2"
+          node <<'NODE'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const os = require('node:os')
+          const { version } = require('./src-tauri/tauri.conf.json')
+          const { execFileSync } = require('node:child_process')
+          const metadata = JSON.parse(execFileSync('cargo', [
+            'metadata', '--locked', '--no-deps', '--format-version', '1',
+            '--manifest-path', 'src-tauri/Cargo.toml'
+          ], { encoding: 'utf8' }))
+          const app = metadata.packages.find(pkg => pkg.name === 'flclash-helper')
+          if (!/^\d+\.\d+\.\d+$/.test(version) ||
+              version !== app?.version ||
+              version !== require('./package.json').version ||
+              version !== require('./extension/manifest.json').version) {
+            throw Error('Expected matching release versions')
+          }
+          // Keep native drive letters and backslashes on MSVC. Cargo separates
+          // encoded flags with ASCII 31, so paths with spaces remain intact.
+          const flags = []
+          for (const [prefix, name] of [
+            [os.homedir(), 'home'], [process.env.RUNNER_TEMP, 'temp'],
+            [process.cwd(), 'workspace']
+          ]) {
+            for (const p of new Set([prefix, prefix.replaceAll('\\', '/')])) {
+              flags.push('--remap-path-prefix=' + p + '=/' + name)
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_ENV, [
+            'VERSION=' + version,
+            'CARGO_TARGET_DIR=' + path.resolve('src-tauri/target.noindex'),
+            'CARGO_ENCODED_RUSTFLAGS=' + flags.join('\x1f'),
+            ''
+          ].join('\n'))
+          NODE
+          mkdir packages
+
+      # Only build an app on macOS. The Tauri DMG script requires a GUI.
+      - name: Build Tauri bundle
+        run: pnpm tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --locked
+      - run: git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock
+
+      - name: Ad-hoc sign and package macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$CARGO_TARGET_DIR/$TARGET/release/bundle/macos"
+          app="FlClash Helper.app"
+          output="$GITHUB_WORKSPACE/packages/FlClash-Helper_${VERSION}_aarch64"
+          test -f "$bundle/$app/Contents/Resources/bundled-extension/manifest.json"
+          codesign --force --sign - --timestamp=none "$bundle/$app"
+          codesign --verify --strict --deep "$bundle/$app"
+          COPYFILE_DISABLE=1 tar -czf "$output.app.tar.gz" --uid 0 --gid 0 --uname root --gname wheel -C "$bundle" "$app"
+
+          stage="$RUNNER_TEMP/dmg.noindex"
+          mkdir "$stage"
+          ditto "$bundle/$app" "$stage/$app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname "FlClash Helper" -srcfolder "$stage" -fs HFS+ -format UDZO "$output.dmg"
+          hdiutil verify "$output.dmg"
+
+      - name: Collect Windows NSIS installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:CARGO_TARGET_DIR "$env:TARGET/release/bundle/nsis"
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
+          Copy-Item -LiteralPath $installers[0].FullName -Destination "packages/FlClash-Helper_$($env:VERSION)_x64-setup.exe"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flclash-helper-${{ matrix.target }}
+          path: |
+            packages/FlClash-Helper_*.app.tar.gz
+            packages/FlClash-Helper_*.dmg
+            packages/FlClash-Helper_*-setup.exe
+          if-no-files-found: error
+          compression-level: 0

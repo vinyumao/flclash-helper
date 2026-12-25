@@ -1,0 +1,382 @@
+use crate::{
+    extension, integration, ipc, lifecycle,
+    rules::{Rule, Store},
+    shortcut::Binding,
+    windows,
+};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub type Shared = Mutex<Backend>;
+
+pub struct Backend {
+    root: PathBuf,
+    bundled: PathBuf,
+    store: Store,
+    shortcut: Binding,
+    extension_error: Option<String>,
+    last_browser: [Option<Instant>; 2],
+    pub closing: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    Window(&'a str),
+    Native,
+}
+
+impl Backend {
+    pub fn new(root: &Path, bundled: PathBuf) -> Result<Self, String> {
+        let store = Store::open(&root.join("rules.sqlite3"))?;
+        Ok(Self {
+            root: root.into(),
+            bundled,
+            store,
+            shortcut: Binding::default(),
+            extension_error: None,
+            last_browser: [None; 2],
+            closing: false,
+        })
+    }
+
+    pub fn initialize(&mut self, app: &AppHandle) -> Result<(), String> {
+        self.shortcut.load(app, &self.root);
+        self.extension_error = extension::prepare(&self.root, &self.bundled).err();
+        if self.store.dirty()? {
+            self.publish();
+        }
+        Ok(())
+    }
+
+    // Called under the same mutex as change(), including on recovery. Never
+    // report a failed save once the local transaction has been committed.
+    fn publish(&self) -> Value {
+        self.publish_with(|rules| integration::publish(&self.root, rules))
+    }
+
+    fn publish_with(&self, publish: impl FnOnce(&[Rule]) -> Result<Value, String>) -> Value {
+        let result = self.store.snapshot().and_then(|rules| publish(&rules));
+        match result {
+            Ok(reply) if reply["state"] == "partial" => reply,
+            Ok(reply)
+                if matches!(
+                    reply["state"].as_str(),
+                    Some("local" | "pending" | "applied")
+                ) && self.store.mark_clean().is_ok() =>
+            {
+                reply
+            }
+            _ => {
+                json!({"state":"partial","detail":"本机规则已保存，分发未完成，请在桌面助手中重试"})
+            }
+        }
+    }
+
+    pub fn needs_retry(&self) -> bool {
+        self.store.dirty().unwrap_or(true)
+    }
+
+    fn setup_result(&self, result: Result<String, String>) -> Result<Value, String> {
+        // FH05 returns a committed mapping with a partial distribution as a
+        // detail string. A later restart failure can also carry that detail.
+        let detail = match &result {
+            Ok(detail) | Err(detail) => detail,
+        };
+        if detail.contains("分发尚未完成") {
+            self.store
+                .mark_dirty()
+                .map_err(|_| format!("{detail}无法记录重试状态，请检查助手数据目录的写入权限。"))?;
+            return Err(detail.clone());
+        }
+        result.map(|detail| json!({"detail":detail}))
+    }
+
+    fn connected(&self) -> [bool; 2] {
+        self.last_browser
+            .map(|last| last.is_some_and(|time| time.elapsed() < Duration::from_secs(120)))
+    }
+
+    fn status(&self, native: bool) -> Result<Value, String> {
+        let profiles = integration::status(&self.root).unwrap_or_else(|reason| json!({
+            "connected":0,"total":0,"profiles":[],"running":false,"supported":false,"reason":reason
+        }));
+        let error = self
+            .extension_error
+            .clone()
+            .or_else(|| extension::check(&self.root).err());
+        let [chrome, edge] = if error.is_none() {
+            self.connected()
+        } else {
+            [false; 2]
+        };
+        let mut result = json!({
+            "count":self.store.count()?, "version":env!("CARGO_PKG_VERSION"),
+            "connected":profiles["connected"], "total":profiles["total"],
+            "running":profiles["running"], "supported":profiles["supported"],
+            "browserConnected": chrome || edge, "profiles":[],
+        });
+        if !native {
+            result["ruleMode"] = profiles["ruleMode"].clone();
+            result["profiles"] = profiles["profiles"].clone();
+            result["reason"] = profiles["reason"].clone();
+            result["shortcut"] = json!(self.shortcut.value);
+            result["shortcutError"] = json!(self.shortcut.error);
+            result["extensionPath"] = json!(self.root.join("extension").to_string_lossy());
+            result["extensionError"] = json!(error);
+            result["browsers"] = json!({"chrome":chrome,"edge":edge});
+            let mut reasons = Vec::new();
+            if let Some(reason) = profiles["reason"].as_str() {
+                reasons.push(lifecycle::guidance(reason).to_owned());
+            }
+            if let Some(target) = self.store.suspended_target()? {
+                reasons.push(format!(
+                    "旧规则 {target} 的匹配范围已失效，已暂停分发，请在管理规则中移除。"
+                ));
+            }
+            if profiles["needsRetry"] == true && !self.store.dirty()? {
+                self.store.mark_dirty()?;
+            }
+            let dirty = self.store.dirty()?;
+            result["needsRetry"] = json!(dirty);
+            if dirty {
+                reasons.push(
+                    "上次分发未完成，请检查接入状态后在托盘菜单中选择「重试规则分发」。".into(),
+                );
+            }
+            if !reasons.is_empty() {
+                result["reason"] = json!(reasons.join(" "));
+            }
+        }
+        Ok(result)
+    }
+
+    fn prepare(&mut self, msg: &Value, open: bool) -> Result<(), String> {
+        let prepare = extension::prepare(&self.root, &self.bundled);
+        self.extension_error = prepare.clone().err();
+        prepare?;
+        if !open || msg.get("browser").is_some() {
+            let browser = msg["browser"].as_str().ok_or("请选择 Chrome 或 Edge")?;
+            extension::register(&self.root, browser)?;
+        }
+        if open {
+            open_folder(&self.root.join("extension"))?;
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &mut self,
+        app: Option<&AppHandle>,
+        source: Source<'_>,
+        msg: &Value,
+    ) -> Result<Value, String> {
+        if self.closing {
+            return Err("助手即将退出，请稍后再试".into());
+        }
+        let action = msg["action"].as_str().ok_or("缺少请求操作")?;
+        let native = matches!(source, Source::Native);
+        if native {
+            ipc::validate(msg)?;
+            if let Some(browser) = msg["browser"].as_str() {
+                self.last_browser[usize::from(browser == "edge")] = Some(Instant::now());
+                if action == "status" {
+                    refresh(app);
+                }
+            }
+        }
+        let desktop = || app.ok_or("无法访问窗口");
+        match action {
+            "status" => {
+                let reply = self.status(native)?;
+                if let Some(app) = app.filter(|_| !native) {
+                    windows::retry_enabled(app, self.needs_retry());
+                }
+                return Ok(reply);
+            }
+            "preview" | "list" => return self.store.read(msg),
+            "set" | "remove" | "undo" => {
+                let token = self.store.change(msg)?;
+                let reply = self.publish();
+                if let Some(app) = app {
+                    windows::retry_enabled(app, self.needs_retry());
+                }
+                let mut result = json!({"state":reply["state"]});
+                if let Some(token) = token {
+                    result["token"] = Value::String(token);
+                }
+                if !native {
+                    result["detail"] = reply["detail"].clone();
+                }
+                refresh(app);
+                return Ok(result);
+            }
+            "retryPublish" => {
+                if !self.store.dirty()? {
+                    return Err("当前没有待重试的规则分发".into());
+                }
+                let reply = self.publish();
+                if let Some(app) = app {
+                    windows::retry_enabled(app, self.needs_retry());
+                }
+                refresh(app);
+                return Ok(reply);
+            }
+            "open" => windows::show(desktop()?, msg["view"].as_str().ok_or("未指定窗口")?)?,
+            "hide" => {
+                if let Source::Window(label) = source {
+                    desktop()?
+                        .get_webview_window(label)
+                        .ok_or("未找到窗口")?
+                        .hide()
+                        .map_err(|_| "无法隐藏窗口")?;
+                }
+            }
+            "shortcut" => {
+                self.shortcut.set(
+                    desktop()?,
+                    &self.root,
+                    msg["value"].as_str().ok_or("缺少快捷键")?,
+                )?;
+                refresh(app);
+            }
+            "prepare" | "register" | "folder" => {
+                self.prepare(msg, action == "folder")?;
+                refresh(app);
+            }
+            "connect" | "disconnect" => {
+                if !matches!(source, Source::Window("setup")) {
+                    return Err("请在接入窗口核对订阅并确认操作。".into());
+                }
+                let rules = if action == "connect" {
+                    self.store.snapshot()?
+                } else {
+                    Vec::new()
+                };
+                let result = self.setup_result(lifecycle::configure(&self.root, msg, &rules));
+                if let Some(app) = app {
+                    windows::retry_enabled(app, self.needs_retry());
+                }
+                refresh(app);
+                return result;
+            }
+            "quit" => {
+                self.closing = true;
+                desktop()?.exit(0);
+            }
+            _ => return Err("不支持此操作".into()),
+        }
+        Ok(json!({}))
+    }
+}
+
+fn refresh(app: Option<&AppHandle>) {
+    if let Some(app) = app {
+        let _ = app.emit("refresh", ());
+    }
+}
+
+pub fn dispatch(app: &AppHandle, source: Source<'_>, message: &Value) -> Value {
+    let state = app.state::<Shared>();
+    let result = state
+        .lock()
+        .map_err(|_| "本机助手遇到错误，请重启".to_owned())
+        .and_then(|mut backend| backend.execute(Some(app), source, message));
+    result.unwrap_or_else(|error| json!({"error":error}))
+}
+
+fn open_folder(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let command = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let command = "/usr/bin/open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let command = "xdg-open";
+    let mut child = Command::new(command)
+        .arg(path)
+        .spawn()
+        .map_err(|_| "无法打开文件夹，请复制路径后手动打开")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_only_accepts_the_setup_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        for operation in ["connect", "disconnect"] {
+            let request = json!({"action":operation,"confirmed":true,"allowRestart":true,"expectedRunning":true});
+            for source in [
+                Source::Native,
+                Source::Window("rules"),
+                Source::Window("settings"),
+                Source::Window("quick"),
+            ] {
+                assert!(backend
+                    .execute(None, source, &request)
+                    .unwrap_err()
+                    .contains("请在"));
+            }
+        }
+    }
+
+    #[test]
+    fn lifecycle_partial_distribution_is_retryable_after_relaunch() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        let backend = open();
+        assert!(!backend.needs_retry());
+        let partial = "已配置所选订阅。分发尚未完成，请检查接入状态并重试规则分发。";
+        assert!(backend.setup_result(Ok(partial.into())).is_err());
+        drop(backend);
+        let backend = open();
+        assert!(backend.needs_retry());
+        backend.publish_with(|_| Ok(json!({"state":"pending"})));
+        assert!(!backend.needs_retry());
+        assert!(backend
+            .setup_result(Err(format!("{partial}未能重新打开。")))
+            .is_err());
+        assert!(backend.needs_retry());
+    }
+
+    #[test]
+    fn retry_after_partial_removal_does_not_consume_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        let msg = json!({"action":"set","target":"192.0.2.4","kind":"ipv4","policy":"direct"});
+        service.store.change(&msg).unwrap();
+        let remove = json!({"action":"remove","target":"192.0.2.4","kind":"ipv4"});
+        let token = service.store.change(&remove).unwrap().unwrap();
+        let result = service.publish_with(|rules| {
+            assert!(rules.is_empty());
+            Ok(json!({"state":"partial"}))
+        });
+        assert_eq!(result["state"], "partial");
+        assert!(service.needs_retry());
+        assert!(service
+            .execute(None, Source::Native, &json!({"action":"retryPublish"}))
+            .is_err());
+        let result = service.publish_with(|rules| {
+            assert!(rules.is_empty());
+            Ok(json!({"state":"pending"}))
+        });
+        assert_eq!(result["state"], "pending");
+        assert!(!service.needs_retry());
+        service
+            .store
+            .change(&json!({"action":"undo","token":token}))
+            .unwrap();
+        assert_eq!(service.store.count().unwrap(), 1);
+    }
+}

@@ -1,0 +1,36 @@
+:root {
+  --ink: #17243a;
+  --muted: #627389;
+  --edge: #e5eaf1;
+  --teal: #05785f;
+  --blue: #285acf;
+  --rose: #bf4457;
+  color: var(--ink);
+  background: #fff;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--teal);
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p { margin: 0 }
+.extension body { width: 358px; max-height: 600px }
+button, textarea, input, select {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-weight: 530;
+  white-space: nowrap;
+}
+button:disabled { opacity: .46; cursor: default }
+button:focus-visible, select:focus-visible { outline: 3px solid #729ffe; outline-offset: 2px }
+button:active:not(:disabled) { transform: translateY(1px) }
+svg, img { vertical-align: middle; flex-shrink: 0 }

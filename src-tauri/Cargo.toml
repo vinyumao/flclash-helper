@@ -1,0 +1,47 @@
+[package]
+name = "flclash-helper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "~2.14.1"
+reqwest = { version = "0.13", default-features = false }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+psl = "2"
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+fs2 = "0.4"
+dirs = "6"
+sha2 = "0.10"
+hmac = "0.12"
+md5 = "0.8"
+serde_yaml_ng = "0.10"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+winreg = "0.55"
+
+[profile.release]
+strip = true
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication", "NSWorkspace", "block2", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSString", "NSURL"] }
+plist = "1"

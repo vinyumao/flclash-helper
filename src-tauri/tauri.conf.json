@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FlClash Helper",
+  "version": "0.1.0",
+  "identifier": "io.github.flclash-helper",
+  "build": {
+    "beforeDevCommand": "pnpm build && pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self' ipc: http://ipc.localhost",
+      "capabilities": [
+        {
+          "identifier": "desktop",
+          "windows": ["setup", "settings", "rules", "quick"],
+          "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": { "installMode": "currentUser" }
+    },
+    "resources": {
+      "../dist-extension/": "bundled-extension/",
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+    },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZENDM2N0VDMUM4Q0I2RjQKUldUMHRvd2M3R2REYlgvM0o3NGloZXVNRGxXakdmOW4wWUlKS3F1dExpMDY1TUl4ditIRkMxamIK",
+      "endpoints": ["https://github.com/vinyumao/flclash-helper/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

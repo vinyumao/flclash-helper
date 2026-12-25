@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "FlClash Helper",
+  "description": "为当前网页、域名或 IP 添加本机 FlClash 分流规则。",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyoINnaUWPdMY8gvUesTX/9b/NYDIP4oXjzn/gWfcVkNF3OIHuHbxCWnGFYE6os3s7LL97PlPyjN09atR+vngm5/tXysnitUD649mB6f6GPMz2qXbe6wWiplWn+gV8xT872XQwrYMXxDJ61WfuHJoiHG1Qs8bkoqBc/AtU+pFcAAaSzdbFSVqeeqtcOqFcsDLYdAr/TlzWCUdc5nsGsL1e/tkam5NA5zYAPrKRg5sulnWJzD1AUg8gfM2M2iKaQtARtdId5Kj28MQYkpiHk6ocHLLGJgSaZFLU8wEblDtjdFWEb+DzmpqeT3e8S3nzxWMbPADzzfbayzi1OS0nTuCXQIDAQAB",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_popup": "index.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    },
+    "default_title": "FlClash Helper"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  }
+}

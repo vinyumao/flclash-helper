@@ -1,0 +1,39 @@
+# Local instructions and development notes
+AGENTS.md
+AGENTS.override.md
+/docs/
+/FH-01.md
+
+# Local prototypes, raw screenshots and isolated experiments
+/*-prototype.html
+/flow-*.png
+/popup-comparison.png
+/verify.py
+/*.jsonl
+
+# Machine-specific files and signing material
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+*.mobileprovision
+*.provisionprofile
+
+# Frontend and Tauri build outputs
+/node_modules/
+/dist/
+/dist-extension/
+/src-tauri/target/
+/src-tauri/gen/
+*.tsbuildinfo
+*.log
+/.idea/
+/.vscode/
+/src-tauri/target.noindex/
+*.app/
+*.dmg
+*.sig
