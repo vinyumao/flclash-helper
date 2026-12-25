@@ -112,8 +112,9 @@ fn run(background: bool) -> Result<(), Box<dyn std::error::Error>> {
             let mut backend = Backend::new(&root, bundle)?;
             backend.initialize(app.handle())?;
             let needs_retry = backend.needs_retry();
+            let monochrome = backend.monochrome_tray;
             app.manage(Shared::new(backend));
-            windows::tray(app.handle(), needs_retry)?;
+            windows::tray(app.handle(), needs_retry, monochrome)?;
             let handle = app.handle().clone();
             ipc::listen(&root, move |message| {
                 backend::dispatch(&handle, Source::Native, &message)

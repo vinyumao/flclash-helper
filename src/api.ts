@@ -25,7 +25,11 @@ export interface Profile {
   target: string | null
   reason?: string
 }
-export interface Status {
+export interface ConnectionStatus {
+  browserTtlMs: Record<Browser, number>
+  extensionError?: string | null
+}
+export interface Status extends ConnectionStatus {
   count: number
   version: string
   connected: number
@@ -36,8 +40,8 @@ export interface Status {
   supported: boolean
   reason?: string
   profiles: Profile[]
+  monochromeTray: boolean
   extensionPath: string
-  extensionError?: string
   shortcut: string
   shortcutError?: string
   browserConnected: boolean

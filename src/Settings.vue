@@ -1,26 +1,102 @@
 <script setup lang="ts">
-import { computed, onActivated, ref } from 'vue'
-import { errorText, request, windows, type Browser, type Status } from './api'
+import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue'
+import { errorText, request, windows, type Browser, type ConnectionStatus, type Status } from './api'
 import Icon from './Icon.vue'
+import colorIcon from '../artwork/icon.svg'
+import monoIcon from '../src-tauri/icons/tray-mono.png'
 
-const props = defineProps<{ status: Status; loading: boolean }>()
+const props = defineProps<{ status: Status }>()
 const emit = defineEmits<{ refresh: [] }>()
 const browser = ref<Browser>('chrome')
 const browsers = { chrome: 'Chrome', edge: 'Edge' }
 const address = computed(() => browser.value + '://extensions/')
 const browserName = computed(() => browsers[browser.value])
-const connected = computed(() => props.status.browsers?.[browser.value] ?? false)
+const checkingConnection = ref(false)
+const checkedAt = ref('')
+const checkFailure = ref('')
+const justChecked = ref(false)
+const recent = ref({ chrome: false, edge: false })
+const connected = computed(() => recent.value[browser.value])
+const extensionError = ref('')
+const expiryTimers: Partial<Record<Browser, ReturnType<typeof setTimeout>>> = {}
+let feedbackTimer: ReturnType<typeof setTimeout>
+
+function syncConnection(state: ConnectionStatus) {
+  extensionError.value = state.extensionError || ''
+  for (const key of Object.keys(browsers) as Browser[]) {
+    clearTimeout(expiryTimers[key])
+    const remaining = state.browserTtlMs[key]
+    recent.value[key] = remaining > 0 && !extensionError.value
+    if (recent.value[key]) {
+      expiryTimers[key] = setTimeout(() => { recent.value[key] = false }, remaining)
+    }
+  }
+}
+
+watch(() => props.status, state => {
+  checkFailure.value = ''
+  syncConnection(state)
+}, { immediate: true })
+
+async function checkConnection() {
+  if (checkingConnection.value) return
+  checkingConnection.value = true
+  checkFailure.value = ''
+  justChecked.value = false
+  clearTimeout(feedbackTimer)
+  // Start immediately, but keep the pressed state perceptible on a fast local reply.
+  const visible = new Promise(resolve => setTimeout(resolve, 420))
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const state = await Promise.race([
+      request<ConnectionStatus>({ action: 'checkConnection' }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('助手响应超时，请重试。')), 8000)
+      }),
+    ])
+    syncConnection(state)
+  } catch (e) {
+    checkFailure.value = errorText(e)
+  } finally {
+    clearTimeout(timeout)
+    await visible
+    checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    checkingConnection.value = false
+    justChecked.value = true
+    feedbackTimer = setTimeout(() => { justChecked.value = false }, 1800)
+  }
+}
+
+const problem = computed(() => checkFailure.value || extensionError.value)
+const checkLabel = computed(() => {
+  if (checkingConnection.value) return '检查中…'
+  if (problem.value) return justChecked.value ? '检查失败' : '重新检查'
+  if (justChecked.value) return connected.value ? '检查通过' : '未检测到'
+  return checkedAt.value ? '重新检查' : '检查连接'
+})
+
+onBeforeUnmount(() => {
+  Object.values(expiryTimers).forEach(clearTimeout)
+  clearTimeout(feedbackTimer)
+  clearTimeout(copyTimer)
+})
+
 const copied = ref('')
 const preparing = ref(false)
 const notice = ref('')
 const connectionError = ref('')
 
 function choose(value: Browser) {
+  if (value === browser.value || checkingConnection.value) return
   browser.value = value
+  checkedAt.value = checkFailure.value = ''
+  justChecked.value = false
   notice.value = connectionError.value = copied.value = ''
 }
 
 async function prepare() {
+  checkedAt.value = checkFailure.value = ''
+  justChecked.value = false
   preparing.value = true
   connectionError.value = notice.value = ''
   try {
@@ -68,6 +144,29 @@ async function copy(value: string) {
   copied.value = value
   clearTimeout(copyTimer)
   copyTimer = setTimeout(() => { copied.value = '' }, 1800)
+}
+
+const trayLabel = windows ? '托盘图标' : '菜单栏图标'
+const trayStyles = [
+  { name: '彩色', mono: false, icon: colorIcon },
+  { name: '单色', mono: true, icon: monoIcon },
+]
+const monochrome = ref(props.status.monochromeTray)
+const trayBusy = ref(false)
+const trayError = ref('')
+
+async function setTrayIcon(mono: boolean) {
+  if (trayBusy.value || mono === monochrome.value) return
+  trayBusy.value = true
+  trayError.value = ''
+  try {
+    await request({ action: 'setTrayIcon', monochrome: mono })
+    monochrome.value = mono
+  } catch (e) {
+    trayError.value = errorText(e)
+  } finally {
+    trayBusy.value = false
+  }
 }
 
 const recording = ref(false)
@@ -153,12 +252,12 @@ async function install() {
       <div class="row heading">
         <div class="line">
           <h2>本地安装扩展</h2>
-          <span class="tag" :class="{ ok: connected }">
-            {{ connected ? '已连接' : '未验证' }}
+          <span class="tag" :class="{ ok: !checkingConnection && !problem && connected }">
+            {{ checkingConnection ? '检查中…' : problem ? '检查失败' : connected ? '近期已连接' : '未检测到连接' }}
           </span>
         </div>
         <div class="line">
-          <button v-for="(name, key) in browsers" :key="key" class="plain" :disabled="preparing"
+          <button v-for="(name, key) in browsers" :key="key" class="plain" :disabled="preparing || checkingConnection"
             :aria-pressed="key === browser" @click="choose(key)">{{ name }}</button>
         </div>
       </div>
@@ -168,10 +267,10 @@ async function install() {
             <div><strong>允许 {{ browserName }} 与本机助手通信</strong>
               <p>点击后为该浏览器注册本机宿主。每个浏览器需分别准备。</p>
             </div>
-            <button class="primary" :disabled="preparing" @click="prepare">{{ preparing ? '准备中…' : '准备扩展' }}</button>
+            <button class="primary" :disabled="preparing || checkingConnection" @click="prepare">{{ preparing ? '准备中…' : '准备扩展' }}</button>
           </div>
           <p v-if="notice" class="success" role="status">{{ notice }}</p>
-          <p v-if="connectionError || status.extensionError" role="alert" class="error">{{ connectionError || status.extensionError }}</p>
+          <p v-if="connectionError || extensionError" role="alert" class="error">{{ connectionError || extensionError }}</p>
         </div>
       </div>
       <div class="step">
@@ -199,12 +298,47 @@ async function install() {
         </div>
       </div>
       <div class="step">
-        <div class="row">
-          <div><strong>点击 {{ browserName }} 工具栏里的 FlClash Helper</strong>
+        <div class="row connection">
+          <div>
+            <strong>点击 {{ browserName }} 工具栏里的 FlClash Helper</strong>
             <p>请确认扩展已启用。升级后在扩展页点「重新加载」。</p>
-            <p v-if="connected" class="success">{{ browserName }} 近期已连接本机助手。</p>
+            <p class="result" role="status" aria-live="polite" aria-atomic="true"
+              :class="checkingConnection ? 'progress' : problem ? 'error' : connected ? 'success' : checkedAt ? 'caution' : ''">
+              <template v-if="checkingConnection">正在检查 {{ browserName }} 扩展的通信记录…</template>
+              <template v-else>
+                <span v-if="checkedAt" class="timestamp">上次检查 {{ checkedAt }}</span>
+                <span v-if="problem">检查失败 · {{ problem }}</span>
+                <span v-else-if="connected">近 2 分钟内已收到 {{ browserName }} 扩展消息。</span>
+                <span v-else-if="checkedAt">近 2 分钟未收到消息，请点击 {{ browserName }} 工具栏中的扩展后重试。</span>
+                <span v-else>等待 {{ browserName }} 扩展发来消息。</span>
+              </template>
+            </p>
           </div>
-          <button class="plain" :disabled="loading" @click="emit('refresh')">{{ loading ? '检查中…' : '检查连接' }}</button>
+          <button class="plain probe" :disabled="checkingConnection || preparing" :aria-busy="checkingConnection"
+            :class="{ pending: checkingConnection, passed: justChecked && connected && !problem,
+              missed: justChecked && !connected && !problem, failed: justChecked && problem }" @click="checkConnection">
+            <span v-if="checkingConnection" class="spinner" aria-hidden="true"></span>
+            <Icon v-else-if="justChecked && connected && !problem" name="check" />
+            <Icon v-else name="search" />
+            {{ checkLabel }}
+          </button>
+        </div>
+      </div>
+    </section>
+    <section class="box tray-style">
+      <div class="row">
+        <div>
+          <strong>{{ trayLabel }}</strong>
+          <p v-if="trayError" class="error" role="alert">{{ trayError }}</p>
+          <p v-else role="status">{{ trayBusy ? '正在切换…' : windows ? '仅更改任务栏通知区域的图标。' : '单色图标随菜单栏背景自动切换深浅。' }}</p>
+        </div>
+        <div class="line" role="group" :aria-label="trayLabel" :aria-busy="trayBusy">
+          <button v-for="style in trayStyles" :key="style.name" class="plain"
+            :disabled="trayBusy" :aria-pressed="monochrome === style.mono" @click="setTrayIcon(style.mono)">
+            <img :src="style.icon" width="18" height="18" alt="" :class="{ template: style.mono && !windows }">
+            {{ style.name }}
+            <Icon v-if="monochrome === style.mono" name="check" :size="14" />
+          </button>
         </div>
       </div>
     </section>
@@ -251,6 +385,8 @@ async function install() {
 .heading { padding: 12px 0 }
 .heading .plain, .copyfield .plain { height: 30px }
 .plain[aria-pressed=true] { color: var(--teal); background: #e7f7f1; border-color: #addfce }
+.tray-style .plain { gap: 7px; width: 100px; height: 38px }
+.tray-style .template { filter: brightness(.22) }
 .step { display: grid; align-items: start; grid-template-columns: 23px minmax(0,1fr); gap: 11px; border-top: 1px solid var(--edge); padding: 12px 0 }
 .step::before { counter-increment: step; content: counter(step); background: #e5f6ef; color: #04745a; border-radius: 50%; text-align: center; line-height: 23px; font-size: 12px; font-weight: 630 }
 .step strong { font-size: 14px; line-height: 23px }
@@ -259,5 +395,17 @@ async function install() {
 .copyfield code { font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; user-select: all; color: #2f4762; flex: 1 1 235px }
 .copyfield .plain { font-size: 12px; border-radius: 7px }
 .caption { font-size: 12px; color: var(--muted) }
+.connection > div { flex: 1 1 320px; min-width: 0 }
+.result { min-height: 21px }
+.result.progress { color: var(--blue) }
+.timestamp { font-variant-numeric: tabular-nums; margin-right: 9px; font-size: 12px; color: var(--muted) }
+.probe { min-width: 114px; transition: background-color .15s, color .15s }
+.connection .probe.pending { color: var(--blue); border-color: #b7cdfc; background: #eef4ff; opacity: 1; cursor: progress }
+.connection .probe.passed { color: var(--teal); border-color: #9adcc4; background: #e3f7ef }
+.connection .probe.missed { color: #915309; border-color: #f2cf9a; background: #fff6e7 }
+.connection .probe.failed { color: #ad3649; border-color: #efbfca; background: #fff0f2 }
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #bdcff5; border-top-color: currentColor; animation: spin .7s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none } }
 .rec:focus { outline: 2px solid #14a584 }
 </style>

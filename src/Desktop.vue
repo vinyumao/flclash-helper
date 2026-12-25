@@ -82,7 +82,7 @@ onMounted(async () => {
     <p v-if="error" class="error" role="alert">{{ error }} <button @click="refresh">重试</button></p>
     <KeepAlive>
       <Rules v-if="view === 'rules'" :revision="revision" :count="status?.count" @add="open('quick')"/>
-      <Settings v-else-if="view === 'settings' && status" :status="status" :loading="loading" @refresh="refresh"/>
+      <Settings v-else-if="view === 'settings' && status" :status="status" @refresh="refresh"/>
       <Setup v-else-if="status" :status="status" :loading="loading" :unavailable="!!error" @refresh="refresh" @add="open('quick')"/>
     </KeepAlive>
     <p v-if="!status && loading && view !== 'rules'" class="waiting">正在读取助手状态…</p>

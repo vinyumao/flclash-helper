@@ -7,6 +7,7 @@ use tauri::{
 };
 
 const TRAY: &str = "helper";
+const APP_TITLE: &str = "FlClash Helper";
 const DESKTOP: &str = "desktop";
 static CURRENT_PAGE: Mutex<&str> = Mutex::new("setup");
 
@@ -19,12 +20,12 @@ pub fn desktop_page(label: &str) -> Option<&'static str> {
     CURRENT_PAGE.lock().ok().map(|p| *p)
 }
 
-fn destination(view: &str) -> Result<(&'static str, &'static str, &'static str), String> {
+fn destination(view: &str) -> Result<(&'static str, &'static str), String> {
     match view {
-        "setup" => Ok((DESKTOP, "setup", "接入 FlClash")),
-        "settings" => Ok((DESKTOP, "settings", "扩展与设置")),
-        "rules" => Ok((DESKTOP, "rules", "管理规则")),
-        "quick" => Ok(("quick", "quick", "添加规则")),
+        "setup" => Ok((DESKTOP, "setup")),
+        "settings" => Ok((DESKTOP, "settings")),
+        "rules" => Ok((DESKTOP, "rules")),
+        "quick" => Ok(("quick", "quick")),
         _ => Err("未知窗口".into()),
     }
 }
@@ -39,7 +40,28 @@ pub fn retry_enabled(app: &AppHandle, enabled: bool) {
     }
 }
 
-pub fn tray(app: &AppHandle, needs_retry: bool) -> tauri::Result<()> {
+fn tray_image(monochrome: bool) -> tauri::Result<Image<'static>> {
+    // macOS uses only the alpha mask. Neutral gray stays visible on both
+    // light and dark Windows taskbars, which don't support template images.
+    Image::from_bytes(if monochrome {
+        include_bytes!("../icons/tray-mono.png")
+    } else {
+        include_bytes!("../icons/32x32.png")
+    })
+}
+
+pub fn set_tray_icon(app: &AppHandle, monochrome: bool) -> Result<(), String> {
+    let tray = app.tray_by_id(TRAY).ok_or("未找到助手图标，请重启助手")?;
+    let icon = tray_image(monochrome).map_err(|_| "无法加载图标")?;
+    if monochrome {
+        tray.set_icon_templated(Some(icon))
+    } else {
+        tray.set_icon(Some(icon))
+    }
+    .map_err(|_| "无法切换图标，请重试".into())
+}
+
+pub fn tray(app: &AppHandle, needs_retry: bool, monochrome: bool) -> tauri::Result<()> {
     let menu = Menu::new(app)?;
     for (id, title) in [
         ("quick", "添加规则"),
@@ -64,9 +86,15 @@ pub fn tray(app: &AppHandle, needs_retry: bool) -> tauri::Result<()> {
         }
         menu.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
     }
-    TrayIconBuilder::with_id(TRAY)
-        .icon(Image::from_bytes(include_bytes!("../icons/32x32.png"))?)
-        .tooltip("FlClash Helper")
+    let builder = TrayIconBuilder::with_id(TRAY);
+    let icon = tray_image(monochrome)?;
+    let builder = if monochrome {
+        builder.icon_templated(icon)
+    } else {
+        builder.icon(icon)
+    };
+    builder
+        .tooltip(APP_TITLE)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -116,7 +144,7 @@ pub fn show_async(app: &AppHandle, view: &str) {
 pub fn show(app: &AppHandle, view: &str) -> Result<(), String> {
     static OPEN: Mutex<()> = Mutex::new(());
     let _guard = OPEN.lock().map_err(|_| "窗口不可用")?;
-    let (label, page, title) = destination(view)?;
+    let (label, page) = destination(view)?;
     let quick = view == "quick";
     let error = "无法打开窗口，请重试";
     let window = if let Some(window) = app.get_webview_window(label) {
@@ -125,7 +153,7 @@ pub fn show(app: &AppHandle, view: &str) -> Result<(), String> {
         let url = WebviewUrl::App(format!("index.html?view={view}").into());
         let builder = WebviewWindowBuilder::new(app, label, url)
             .visible(false)
-            .title(format!("{title} · FlClash Helper"))
+            .title(APP_TITLE)
             .disable_drag_drop_handler()
             .on_navigation(|url| {
                 matches!(
@@ -157,9 +185,6 @@ pub fn show(app: &AppHandle, view: &str) -> Result<(), String> {
         if let Some(panel) = app.get_webview_window("quick") {
             let _ = panel.hide();
         }
-        window
-            .set_title(&format!("{title} · FlClash Helper"))
-            .map_err(|_| error)?;
         *CURRENT_PAGE.lock().map_err(|_| error)? = page;
         // The initial page can still be loading. It queries currentView after
         // registering its listener, so rapid opens also select the last page.
@@ -219,9 +244,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_icon_template_has_a_transparent_background() {
+        let mono = tray_image(true).unwrap();
+        let color = tray_image(false).unwrap();
+        assert_eq!(
+            (mono.width(), mono.height()),
+            (color.width(), color.height())
+        );
+        assert!(mono.rgba().chunks_exact(4).any(|p| p[3] == 255));
+        assert!(
+            mono.rgba().chunks_exact(4).filter(|p| p[3] == 0).count()
+                > color.rgba().chunks_exact(4).filter(|p| p[3] == 0).count()
+        );
+    }
+
+    #[test]
     fn main_pages_share_one_window_and_quick_has_no_page_authority() {
         for page in ["setup", "settings", "rules"] {
-            let (label, route, _) = destination(page).unwrap();
+            let (label, route) = destination(page).unwrap();
             assert_eq!(label, DESKTOP);
             assert_eq!(route, page);
             assert!(desktop_page(page).is_none());

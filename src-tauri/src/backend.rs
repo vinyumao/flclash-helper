@@ -6,6 +6,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -14,12 +15,14 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 
 pub type Shared = Mutex<Backend>;
+const TRAY_STYLE: &str = "tray-icon.txt";
 
 pub struct Backend {
     root: PathBuf,
     bundled: PathBuf,
     store: Store,
     shortcut: Binding,
+    pub monochrome_tray: bool,
     extension_error: Option<String>,
     last_browser: [Option<Instant>; 2],
     pub closing: bool,
@@ -39,6 +42,10 @@ impl Backend {
             bundled,
             store,
             shortcut: Binding::default(),
+            monochrome_tray: matches!(
+                std::fs::read_to_string(root.join(TRAY_STYLE)).as_deref(),
+                Ok("mono")
+            ),
             extension_error: None,
             last_browser: [None; 2],
             closing: false,
@@ -82,6 +89,27 @@ impl Backend {
         self.store.dirty().unwrap_or(true)
     }
 
+    fn change_tray_icon(
+        &mut self,
+        monochrome: bool,
+        apply: impl Fn(bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if monochrome == self.monochrome_tray {
+            return Ok(());
+        }
+        const ERROR: &str = "无法保存图标设置，请检查本机数据目录权限";
+        let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| ERROR)?;
+        let style = if monochrome { "mono" } else { "color" };
+        file.write_all(style.as_bytes()).map_err(|_| ERROR)?;
+        apply(monochrome)?;
+        if file.persist(self.root.join(TRAY_STYLE)).is_err() {
+            apply(self.monochrome_tray)?;
+            return Err(ERROR.into());
+        }
+        self.monochrome_tray = monochrome;
+        Ok(())
+    }
+
     fn setup_result(&self, result: Result<String, String>) -> Result<Value, String> {
         // FH05 returns a committed mapping with a partial distribution as a
         // detail string. A later restart failure can also carry that detail.
@@ -97,29 +125,40 @@ impl Backend {
         result.map(|detail| json!({"detail":detail}))
     }
 
-    fn connected(&self) -> [bool; 2] {
-        self.last_browser
-            .map(|last| last.is_some_and(|time| time.elapsed() < Duration::from_secs(120)))
+    // Extension messages are short-lived. A manual check reads the recent
+    // handshake without querying FlClash or extending the handshake lifetime.
+    fn connection_status(&self) -> Value {
+        let error = self
+            .extension_error
+            .clone()
+            .or_else(|| extension::check(&self.root).err());
+        let [chrome, edge] = self.last_browser.map(|last| {
+            last.filter(|_| error.is_none())
+                .map(|time| {
+                    Duration::from_secs(120)
+                        .saturating_sub(time.elapsed())
+                        .as_millis() as u64
+                })
+                .unwrap_or_default()
+        });
+        json!({
+            "extensionError": error,
+            "browserConnected": chrome > 0 || edge > 0,
+            "browsers": {"chrome":chrome > 0, "edge":edge > 0},
+            "browserTtlMs": {"chrome":chrome, "edge":edge},
+        })
     }
 
     fn status(&self, native: bool) -> Result<Value, String> {
         let profiles = integration::status(&self.root).unwrap_or_else(|reason| json!({
             "connected":0,"total":0,"profiles":[],"running":false,"supported":false,"reason":reason
         }));
-        let error = self
-            .extension_error
-            .clone()
-            .or_else(|| extension::check(&self.root).err());
-        let [chrome, edge] = if error.is_none() {
-            self.connected()
-        } else {
-            [false; 2]
-        };
+        let connection = self.connection_status();
         let mut result = json!({
             "count":self.store.count()?, "version":env!("CARGO_PKG_VERSION"),
             "connected":profiles["connected"], "total":profiles["total"],
             "running":profiles["running"], "supported":profiles["supported"],
-            "browserConnected": chrome || edge, "profiles":[],
+            "browserConnected": connection["browserConnected"], "profiles":[],
         });
         if !native {
             result["ruleMode"] = profiles["ruleMode"].clone();
@@ -127,9 +166,11 @@ impl Backend {
             result["reason"] = profiles["reason"].clone();
             result["shortcut"] = json!(self.shortcut.value);
             result["shortcutError"] = json!(self.shortcut.error);
+            result["monochromeTray"] = json!(self.monochrome_tray);
             result["extensionPath"] = json!(self.root.join("extension").to_string_lossy());
-            result["extensionError"] = json!(error);
-            result["browsers"] = json!({"chrome":chrome,"edge":edge});
+            for key in ["extensionError", "browsers", "browserTtlMs"] {
+                result[key] = connection[key].clone();
+            }
             let mut reasons = Vec::new();
             if let Some(reason) = profiles["reason"].as_str() {
                 reasons.push(lifecycle::guidance(reason).to_owned());
@@ -192,6 +233,7 @@ impl Backend {
         }
         let desktop = || app.ok_or("无法访问窗口");
         match action {
+            "checkConnection" => return Ok(self.connection_status()),
             "currentView" => {
                 let Source::Window(label) = source else {
                     return Err("请从主窗口操作".into());
@@ -242,6 +284,15 @@ impl Backend {
                         .hide()
                         .map_err(|_| "无法隐藏窗口")?;
                 }
+            }
+            "setTrayIcon" => {
+                if !matches!(source, Source::Window(label) if windows::desktop_page(label) == Some("settings"))
+                {
+                    return Err("请在扩展与设置中切换图标".into());
+                }
+                let monochrome = msg["monochrome"].as_bool().ok_or("图标样式无效")?;
+                let app = desktop()?;
+                self.change_tray_icon(monochrome, |value| windows::set_tray_icon(app, value))?;
             }
             "shortcut" => {
                 self.shortcut.set(
@@ -317,6 +368,54 @@ fn open_folder(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_icon_defaults_to_color_and_only_persists_successful_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        let mut backend = open();
+        assert!(!backend.monochrome_tray);
+        backend.change_tray_icon(true, |_| Ok(())).unwrap();
+        drop(backend);
+        let mut backend = open();
+        assert!(backend.monochrome_tray);
+        assert!(backend
+            .change_tray_icon(false, |_| Err("failed".into()))
+            .is_err());
+        assert!(backend.monochrome_tray && open().monochrome_tray);
+        backend.change_tray_icon(false, |_| Ok(())).unwrap();
+        assert!(!open().monochrome_tray);
+    }
+
+    #[test]
+    fn checking_connection_does_not_create_or_extend_browser_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let extension = dir.path().join("extension");
+        let mut backend = Backend::new(dir.path(), dir.path().join("resources")).unwrap();
+        let check = json!({"action":"checkConnection"});
+        let desktop = Source::Window("desktop");
+        assert!(backend.execute(None, Source::Native, &check).is_err());
+        let missing = backend.execute(None, desktop, &check).unwrap();
+        assert!(missing["extensionError"].is_string());
+        assert_eq!(missing["browserConnected"], false);
+        std::fs::create_dir(&extension).unwrap();
+        std::fs::write(
+            extension.join("manifest.json"),
+            include_bytes!("../../extension/manifest.json"),
+        )
+        .unwrap();
+        let before = [
+            Some(Instant::now()),
+            Instant::now().checked_sub(Duration::from_secs(121)),
+        ];
+        backend.last_browser = before;
+        let status = backend.execute(None, desktop, &check).unwrap();
+        assert_eq!(status["browsers"], json!({"chrome":true,"edge":false}));
+        assert_eq!(status["browserTtlMs"]["edge"], 0);
+        assert!(status["browserTtlMs"]["chrome"].as_u64().unwrap() > 0);
+        assert_eq!(backend.last_browser, before);
+        assert!(status.get("profiles").is_none());
+    }
 
     #[test]
     fn lifecycle_only_accepts_the_desktop_setup_page() {
