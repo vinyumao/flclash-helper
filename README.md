@@ -12,7 +12,7 @@
 
 1. 安装并配置 [FlClash](https://github.com/concord-net/FlClash)，确认已能通过订阅上网，使用规则模式。助手不提供节点或订阅。
 2. 从 [GitHub Releases](https://github.com/vinyumao/flclash-helper/releases) 下载适合本机的发行包。Apple 芯片 Mac 打开 DMG，把应用拖入「应用程序」后再启动。Windows x64 运行安装程序。macOS 包未经过 Apple 公证，Windows 包未使用商业代码签名。请核对来源及校验值，并阅读 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。
-3. 打开「接入 FlClash」，核对订阅与代理组。多个可用出口无法自动判断时选择一次。只有确认后才执行接入，过程可能短暂中断网络。遇到不支持的配置，请保留原配置。
+3. 打开「接入 FlClash」，核对订阅与代理组。默认只列出代理组。需要固定到单个节点时，点「展开具体节点」。助手会按名称隐藏常见的流量和到期提示。只有确认后才执行接入，过程可能短暂中断网络。遇到不支持的配置，请保留原配置。
 4. 点击 macOS 菜单栏或 Windows 托盘图标，粘贴网址、域名或 IP，核对作用范围后点击策略。未接入时可先管理本地规则。全局快捷键默认留空，可在「扩展与设置」中录入。
 5. 要取消覆盖，点击「移除规则」。如果上级域名已有规则，移除精确例外后会继续继承上级策略。
 
@@ -73,7 +73,7 @@ pnpm build
 pnpm tauri build --bundles app
 ```
 
-v0.1.0 提供 Apple 芯片 Mac 的 DMG 和 Windows x64 安装程序。该版 Windows 包使用 LLVM-MinGW 在 macOS 上交叉编译，并随包提供 WebView2Loader。尚未在 Windows 实机验收。
+v0.1.1 提供 Apple 芯片 Mac 的 DMG 和 Windows x64 安装程序。该版 Windows 包使用 LLVM-MinGW 在 macOS 上交叉编译，并随包提供 WebView2Loader。尚未在 Windows 实机验收。
 
 在 Windows 本机构建时，将最后一行替换为 `pnpm tauri build --bundles nsis`。前端构建同时生成桌面资源和扩展目录。不要将签名私钥放入代码仓库。
 

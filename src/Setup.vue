@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { errorText, request, windows, type Profile, type Result, type Status } from './api'
 import { resultText } from './labels'
 import Icon from './Icon.vue'
+import ProxyPicker from './ProxyPicker.vue'
 
 const props = defineProps<{ status: Status; loading: boolean; unavailable: boolean }>()
 const emit = defineEmits<{ refresh: []; add: [] }>()
@@ -36,10 +37,15 @@ watch(profiles, (updated, previous) => {
   for (const profile of updated) {
     const prior = previous?.find(p => p.id === profile.id)
     const selected = targets.value.get(profile.id)
-    const valid = (v?: string | null) => v && profile.options.includes(v) ? v : ''
-    const suggested = valid(profile.target) || (profile.options.length === 1 ? profile.options[0] : '')
-    // An empty choice may be deliberate. Do not opt a profile back in on refresh.
-    next.set(profile.id, prior && prior.target === profile.target ? valid(selected) : suggested)
+    const valid = (v?: string | null) => v && (profile.options.includes(v) || profile.nodes.includes(v)) ? v : ''
+    if (prior && prior.target === profile.target) {
+      // Keep deliberate deselections. A group replaced by a same-name node is a new choice.
+      const sameKind = selected && prior.options.includes(selected) === profile.options.includes(selected)
+      next.set(profile.id, sameKind ? valid(selected) : '')
+    } else {
+      const target = valid(profile.target)
+      next.set(profile.id, profile.connected || profile.options.includes(target) ? target : '')
+    }
   }
   targets.value = next
   if (dialog.value?.open && !busy.value && JSON.stringify(previous) !== JSON.stringify(updated)) {
@@ -54,7 +60,7 @@ function confirm(action: 'connect' | 'disconnect', id?: string) {
   wasRunning.value = props.status.running
   operation.value = action
   const list = id ? profiles.value.filter(p => p.id === id) : ready.value
-  expected.value = list.map(p => ({ ...p, options: [...p.options] }))
+  expected.value = list.map(p => ({ ...p, options: [...p.options], nodes: [...p.nodes] }))
   pending.value = list.map(p => ({ id: p.id, name: p.name, target: targets.value.get(p.id) || '' }))
   if (pending.value.length) dialog.value?.showModal()
 }
@@ -124,19 +130,18 @@ async function apply() {
         <button v-if="ready.length" class="primary" :disabled="blocked" @click="confirm('connect')">接入已选项 ({{ ready.length }})</button>
       </div>
       <p v-if="!profiles.length">暂无可列出的订阅。可以先在本机保存规则，接入后再应用。</p>
-      <p v-else>各订阅共享通用规则，代理策略使用对应的代理组。接入、更改映射和解除接入需要在 FlClash 退出时修改所选订阅的本机配置。</p>
+      <p v-else>各订阅共享通用规则。选择代理组可跟随组内切换，选择具体节点会固定使用该节点。接入、更改映射和解除接入时需退出 FlClash 并修改所选订阅的本机配置。</p>
       <div v-for="profile in profiles" :key="profile.id" class="row profile">
         <div class="name">
           <strong>{{ profile.name }}</strong>
           <p v-if="profile.reason" class="caution">{{ profile.reason }}</p>
+          <p v-else-if="profile.connected && profile.target && !profile.options.includes(profile.target) && !profile.nodes.includes(profile.target)" class="caution">已接入 · 原出口疑似订阅提示信息，请重新选择。</p>
           <p v-else>{{ profile.connected ? '已接入' : '未接入' }}{{ profile.connected && profile.target ? ' · ' + profile.target : '' }}</p>
         </div>
-        <div class="line">
-          <select v-if="profile.options.length" :aria-label="profile.name + ' 的代理组'" :disabled="blocked"
-            :value="targets.get(profile.id)" @change="targets.set(profile.id, ($event.target as HTMLSelectElement).value)">
-            <option value="">选择代理组</option>
-            <option v-for="option in profile.options" :key="option" :value="option">{{ option }}</option>
-          </select>
+        <div class="line actions">
+          <ProxyPicker v-if="profile.options.length || profile.nodes.length"
+            :profile="profile" :disabled="blocked" :value="targets.get(profile.id) || ''"
+            @choose="targets.set(profile.id, $event)"/>
           <button v-if="!profile.connected || targets.get(profile.id) !== profile.target && targets.get(profile.id)"
             class="plain" :disabled="blocked || !targets.get(profile.id)" @click="confirm('connect', profile.id)">{{ profile.connected ? '修改映射' : '接入' }}</button>
           <button v-if="profile.connected" class="plain" :disabled="blocked" @click="confirm('disconnect', profile.id)">解除接入</button>
@@ -171,6 +176,6 @@ async function apply() {
 .consent { display: flex; align-items: center; gap: 6px; margin-top: 12px; cursor: pointer }
 .profile { border-top: 1px solid var(--edge); padding: 11px 0 3px }
 .name { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere }
-select { max-width: min(220px, 70vw) }
+.actions { max-width: 100% }
 ul { max-height: 30vh; overflow: auto; overflow-wrap: anywhere; padding-left: 20px; line-height: 1.9 }
 </style>

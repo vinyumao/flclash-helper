@@ -7,7 +7,9 @@ import Rules from './Rules.vue'
 import Settings from './Settings.vue'
 import Setup from './Setup.vue'
 
-defineProps<{ view: Exclude<View, 'quick'> }>()
+type Page = Exclude<View, 'quick'>
+const props = defineProps<{ view: Page }>()
+const view = ref<Page>(props.view)
 const views = { setup: '接入 FlClash', rules: '管理规则', settings: '扩展与设置' }
 const status = ref<Status>()
 const error = ref('')
@@ -39,12 +41,32 @@ async function open(view: View) {
   }
 }
 
+function navigate(page: Page) {
+  if (view.value !== page) {
+    // External navigation (tray or extension) can arrive during a dialog.
+    document.querySelector<HTMLDialogElement>('dialog[open]')?.close()
+    view.value = page
+  }
+  revision.value++
+  void refresh()
+}
+
 onMounted(async () => {
-  refresh()
+  let notified = false
+  await listen<Page>('navigate', ({ payload }) => {
+    notified = true
+    navigate(payload)
+  })
   await listen('refresh', () => {
     revision.value++
     refresh()
   })
+  try {
+    const latest = await request<{ view: Page }>({ action: 'currentView' })
+    if (!notified) navigate(latest.view)
+  } catch (cause) {
+    if (!notified) error.value = errorText(cause)
+  }
 })
 </script>
 
@@ -58,12 +80,12 @@ onMounted(async () => {
       </nav>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }} <button @click="refresh">重试</button></p>
-    <Rules v-if="view === 'rules'" :revision="revision" :count="status?.count" @add="open('quick')"/>
-    <template v-else-if="status">
-      <Settings v-if="view === 'settings'" :status="status" :loading="loading" @refresh="refresh"/>
-      <Setup v-else :status="status" :loading="loading" :unavailable="!!error" @refresh="refresh" @add="open('quick')"/>
-    </template>
-    <p v-else-if="loading" class="waiting">正在读取助手状态…</p>
+    <KeepAlive>
+      <Rules v-if="view === 'rules'" :revision="revision" :count="status?.count" @add="open('quick')"/>
+      <Settings v-else-if="view === 'settings' && status" :status="status" :loading="loading" @refresh="refresh"/>
+      <Setup v-else-if="status" :status="status" :loading="loading" :unavailable="!!error" @refresh="refresh" @add="open('quick')"/>
+    </KeepAlive>
+    <p v-if="!status && loading && view !== 'rules'" class="waiting">正在读取助手状态…</p>
   </main>
 </template>
 

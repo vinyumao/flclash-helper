@@ -7,6 +7,27 @@ use tauri::{
 };
 
 const TRAY: &str = "helper";
+const DESKTOP: &str = "desktop";
+static CURRENT_PAGE: Mutex<&str> = Mutex::new("setup");
+
+// Only Rust selects the active page. Privileged requests cannot supply a
+// page name in lieu of the actual Tauri window that sent them.
+pub fn desktop_page(label: &str) -> Option<&'static str> {
+    if label != DESKTOP {
+        return None;
+    }
+    CURRENT_PAGE.lock().ok().map(|p| *p)
+}
+
+fn destination(view: &str) -> Result<(&'static str, &'static str, &'static str), String> {
+    match view {
+        "setup" => Ok((DESKTOP, "setup", "接入 FlClash")),
+        "settings" => Ok((DESKTOP, "settings", "扩展与设置")),
+        "rules" => Ok((DESKTOP, "rules", "管理规则")),
+        "quick" => Ok(("quick", "quick", "添加规则")),
+        _ => Err("未知窗口".into()),
+    }
+}
 const QUICK_WIDTH: f64 = 392.;
 const QUICK_HEIGHT: f64 = 520.;
 
@@ -95,20 +116,14 @@ pub fn show_async(app: &AppHandle, view: &str) {
 pub fn show(app: &AppHandle, view: &str) -> Result<(), String> {
     static OPEN: Mutex<()> = Mutex::new(());
     let _guard = OPEN.lock().map_err(|_| "窗口不可用")?;
-    let title = match view {
-        "setup" => "接入 FlClash",
-        "settings" => "扩展与设置",
-        "quick" => "添加规则",
-        "rules" => "管理规则",
-        _ => return Err("未知窗口".into()),
-    };
+    let (label, page, title) = destination(view)?;
     let quick = view == "quick";
     let error = "无法打开窗口，请重试";
-    let window = if let Some(window) = app.get_webview_window(view) {
+    let window = if let Some(window) = app.get_webview_window(label) {
         window
     } else {
         let url = WebviewUrl::App(format!("index.html?view={view}").into());
-        let builder = WebviewWindowBuilder::new(app, view, url)
+        let builder = WebviewWindowBuilder::new(app, label, url)
             .visible(false)
             .title(format!("{title} · FlClash Helper"))
             .disable_drag_drop_handler()
@@ -138,15 +153,26 @@ pub fn show(app: &AppHandle, view: &str) -> Result<(), String> {
         if position_panel(app, &window).is_err() {
             let _ = window.center();
         }
-    } else if let Some(panel) = app.get_webview_window("quick") {
-        let _ = panel.hide();
+    } else {
+        if let Some(panel) = app.get_webview_window("quick") {
+            let _ = panel.hide();
+        }
+        window
+            .set_title(&format!("{title} · FlClash Helper"))
+            .map_err(|_| error)?;
+        *CURRENT_PAGE.lock().map_err(|_| error)? = page;
+        // The initial page can still be loading. It queries currentView after
+        // registering its listener, so rapid opens also select the last page.
+        window.emit("navigate", page).map_err(|_| error)?;
     }
     if window.is_minimized().unwrap_or(false) {
         window.unminimize().map_err(|_| error)?;
     }
     window.show().map_err(|_| error)?;
     window.set_focus().map_err(|_| error)?;
-    let _ = window.emit(if quick { "quick-open" } else { "refresh" }, ());
+    if quick {
+        let _ = window.emit("quick-open", ());
+    }
     Ok(())
 }
 
@@ -186,4 +212,23 @@ fn position_panel(app: &AppHandle, window: &WebviewWindow) -> Result<(), ()> {
             y.min(bottom - height).max(top) as i32,
         ))
         .map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_pages_share_one_window_and_quick_has_no_page_authority() {
+        for page in ["setup", "settings", "rules"] {
+            let (label, route, _) = destination(page).unwrap();
+            assert_eq!(label, DESKTOP);
+            assert_eq!(route, page);
+            assert!(desktop_page(page).is_none());
+        }
+        let quick = destination("quick").unwrap().0;
+        assert_ne!(quick, DESKTOP);
+        assert_eq!(desktop_page(quick), None);
+        assert!(destination("unknown").is_err());
+    }
 }

@@ -192,6 +192,12 @@ impl Backend {
         }
         let desktop = || app.ok_or("无法访问窗口");
         match action {
+            "currentView" => {
+                let Source::Window(label) = source else {
+                    return Err("请从主窗口操作".into());
+                };
+                return Ok(json!({"view":windows::desktop_page(label).ok_or("请从主窗口操作")?}));
+            }
             "status" => {
                 let reply = self.status(native)?;
                 if let Some(app) = app.filter(|_| !native) {
@@ -250,7 +256,8 @@ impl Backend {
                 refresh(app);
             }
             "connect" | "disconnect" => {
-                if !matches!(source, Source::Window("setup")) {
+                if !matches!(source, Source::Window(label) if windows::desktop_page(label) == Some("setup"))
+                {
                     return Err("请在接入窗口核对订阅并确认操作。".into());
                 }
                 let rules = if action == "connect" {
@@ -312,13 +319,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lifecycle_only_accepts_the_setup_window() {
+    fn lifecycle_only_accepts_the_desktop_setup_page() {
         let dir = tempfile::tempdir().unwrap();
         let mut backend = Backend::new(dir.path(), dir.path().join("resources")).unwrap();
         for operation in ["connect", "disconnect"] {
             let request = json!({"action":operation,"confirmed":true,"allowRestart":true,"expectedRunning":true});
             for source in [
                 Source::Native,
+                Source::Window("setup"),
                 Source::Window("rules"),
                 Source::Window("settings"),
                 Source::Window("quick"),

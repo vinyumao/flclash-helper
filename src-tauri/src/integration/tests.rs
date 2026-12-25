@@ -379,3 +379,18 @@ fn rollback_journal_setup_backup_and_missing_provider_repair() {
         .unwrap();
     lab.configure(json!(["1", "2"]), false, &[]).unwrap();
 }
+
+#[test]
+fn filtered_group_still_checks_the_existing_binding_and_cache() {
+    let lab = Lab::new(false);
+    lab.configure(both(), true, &rules()).unwrap();
+    // A subscription update leaves only a quota message in a previously bound group.
+    let source = YAML.replace("node", "流量已用完");
+    fs::write(files::source(&lab.home, 1), source).unwrap();
+    let status = status_at(&lab.root, &lab.home).unwrap();
+    assert_eq!(status["connected"], 2);
+    assert_eq!(status["profiles"][0]["options"], json!([]));
+    assert_eq!(status["profiles"][0]["nodes"], json!([]));
+    fs::remove_file(files::provider(&lab.home, 1, 2)).unwrap();
+    assert_eq!(status_at(&lab.root, &lab.home).unwrap()["needsRetry"], true);
+}

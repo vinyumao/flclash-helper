@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onActivated, ref } from 'vue'
 import { errorText, request, windows, type Browser, type Status } from './api'
 import Icon from './Icon.vue'
 
@@ -108,13 +108,23 @@ const checking = ref(false)
 const installing = ref(false)
 const installed = ref(false)
 
+let pendingDialog = false
+function showOffer() {
+  if (pendingDialog && dialog.value?.isConnected) {
+    dialog.value.showModal()
+    pendingDialog = false
+  }
+}
+onActivated(showOffer)
+
 async function checkUpdate() {
   checking.value = true
   update.value = undefined
   updateError.value = ''
   try {
     update.value = await request<Update>({ action: 'checkUpdate' })
-    if (update.value.version) dialog.value?.showModal()
+    pendingDialog = !!update.value.version
+    showOffer()
   } catch (e) {
     updateError.value = errorText(e)
   } finally {

@@ -240,32 +240,32 @@ fn snapshot(
         // A staged transaction must still offer an action after a crash, including
         // when no previous mapping existed and some provider files are present.
         if let Some(next) = state.staged.get(&p.id) {
-            let mut options = options_for_profile().map(|v| v.0).unwrap_or_default();
+            let mut options = options_for_profile().unwrap_or_default();
             let target = next
                 .as_ref()
                 .filter(|b| options.contains(&b.target))
                 .map(|b| b.target.clone());
             if next.is_none() {
-                options.clear();
+                options = policy::Choices::default();
             }
             let bound = p.script.is_some() || next.is_none() || options.is_empty();
             profiles.push(
                 json!({"id":p.id.to_string(),"name":p.name,"revision":revision,"origin":p.origin,"kind":p.kind,"connected":bound,
-                "options":options,"target":if bound {None}else{target},
+                "options":options.groups,"nodes":options.nodes,"target":if bound {None}else{target},
                 "reason":"上次操作中断。重新确认接入，或点「解除接入」清理助手记录。"}),
             );
             continue;
         }
         let binding = state.active.get(&p.id);
-        let mut options = Vec::new();
+        let mut options = policy::Choices::default();
         let mut target = binding.map(|b| b.target.clone());
         let result = (|| -> Result<()> {
             if let Some(b) = binding {
                 database::verify(db, p, b, true)?;
                 check_script(home, b)?;
                 let hashes = inspect(home, p.id, b)?;
-                options = options_for_profile()?.0;
-                if !options.contains(&b.target) {
+                options = options_for_profile()?;
+                if !options.supports_binding(&b.target) {
                     return Err(MAPPING.into());
                 }
                 if hashes.iter().any(Option::is_none) {
@@ -279,7 +279,11 @@ fn snapshot(
                         return Err(files::CONFLICT.into());
                     }
                 }
-                (options, target) = options_for_profile()?;
+                options = options_for_profile()?;
+                if options.is_empty() {
+                    return Err("只识别到订阅提示信息，请检查订阅。".into());
+                }
+                target = options.suggestion.take();
             }
             Ok(())
         })();
@@ -287,7 +291,7 @@ fn snapshot(
         connected += usize::from(attached && result.is_ok());
         profiles.push(
             json!({"id":p.id.to_string(),"name":p.name,"revision":revision,"origin":p.origin,"kind":p.kind,"connected":attached,
-            "options":options,"target":target,"reason":result.err()}),
+            "options":options.groups,"nodes":options.nodes,"target":target,"reason":result.err()}),
         );
     }
     let missing: std::collections::BTreeSet<_> = state
@@ -299,7 +303,7 @@ fn snapshot(
     for id in &missing {
         profiles.push(
             json!({"id":id.to_string(),"name":format!("已失联的接入记录 {id}"),
-            "connected":true,"options":[],"target":null,
+            "connected":true,"options":[],"nodes":[],"target":null,
             "reason":"原订阅已删除。点「解除接入」只移除助手记录，不删除原文件。"}),
         );
     }
@@ -408,7 +412,7 @@ fn configure(root: &Path, home: &Path, msg: &Value, rules: &[Rule]) -> Result<St
         }
         let next = if let Some(target) = choice {
             let source = files::read(&files::source(home, id))?;
-            if !policy::analyze(&source)?.0.contains(target) {
+            if !policy::analyze(&source)?.contains(target) {
                 return Err(MAPPING.into());
             }
             let revision = files::hash(&source);

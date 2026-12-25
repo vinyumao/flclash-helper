@@ -1,4 +1,4 @@
-//! Release metadata stays in Rust. Only the settings window may request a
+//! Release metadata stays in Rust. Only the settings page may request a
 //! check and confirm the last offer. No updater permissions go to JavaScript.
 use crate::backend::Shared;
 use semver::Version;
@@ -254,7 +254,10 @@ fn install(app: AppHandle, offer: Update, bytes: Vec<u8>) -> Result<Value, Strin
 }
 
 pub async fn request(window: &WebviewWindow, message: &Value) -> Result<Value, String> {
-    validate_request(window.label(), message)?;
+    validate_request(
+        crate::windows::desktop_page(window.label()).unwrap_or_default(),
+        message,
+    )?;
     let app = window.app_handle();
     let state = app.state::<Pending>();
     let mut pending = state

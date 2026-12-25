@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "FlClash Helper",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "io.github.flclash-helper",
   "build": {
     "beforeDevCommand": "pnpm build && pnpm dev",
@@ -16,7 +16,7 @@
       "capabilities": [
         {
           "identifier": "desktop",
-          "windows": ["setup", "settings", "rules", "quick"],
+          "windows": ["desktop", "quick"],
           "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
         }
       ]

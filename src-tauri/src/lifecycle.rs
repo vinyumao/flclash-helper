@@ -100,9 +100,11 @@ pub(crate) fn preflight(msg: &Value, status: &Value, running: bool) -> Result<()
             if !target
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s.len() <= 512)
-                || !original["options"]
-                    .as_array()
-                    .is_some_and(|options| options.contains(target))
+                || !["options", "nodes"].iter().any(|key| {
+                    original[*key]
+                        .as_array()
+                        .is_some_and(|options| options.contains(target))
+                })
                 || (original["connected"] == true && original["target"] == *target)
             {
                 return Err(CHANGED.into());

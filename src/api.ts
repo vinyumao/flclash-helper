@@ -21,6 +21,7 @@ export interface Profile {
   name: string
   connected: boolean
   options: string[]
+  nodes: string[]
   target: string | null
   reason?: string
 }
